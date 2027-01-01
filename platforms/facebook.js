@@ -825,9 +825,128 @@ const FALLBACK_TRENDING = {
   ]
 };
 
+const FACEBOOK_REGION_DISCOVERY = {
+  IN: {
+    label: 'India',
+    acceptLang: 'hi-IN,hi;q=0.95,en-IN;q=0.85,en;q=0.7',
+    queries: [
+      'hindi viral video india',
+      'india trending reels hindi',
+      'bollywood cricket desi viral video',
+      'indian comedy street food viral reels',
+    ],
+  },
+  'IN-HG': {
+    label: 'India',
+    acceptLang: 'en-IN,hi-IN;q=0.9,en;q=0.8',
+    queries: [
+      'india viral reels desi',
+      'bollywood cricket desi memes viral india',
+      'indian trending video today',
+      'desi comedy viral reels india',
+    ],
+  },
+  ID: {
+    label: 'Indonesia',
+    acceptLang: 'id-ID,id;q=0.95,en;q=0.7',
+    queries: ['video viral indonesia terbaru', 'reels viral indonesia hari ini'],
+  },
+  PK: {
+    label: 'Pakistan',
+    acceptLang: 'ur-PK,ur;q=0.9,en-PK;q=0.8,en;q=0.7',
+    queries: ['pakistan viral video urdu', 'pakistani trending reels'],
+  },
+  BD: {
+    label: 'Bangladesh',
+    acceptLang: 'bn-BD,bn;q=0.9,en;q=0.7',
+    queries: ['bangladesh bangla viral video', 'bangla trending reels'],
+  },
+  PH: {
+    label: 'Philippines',
+    acceptLang: 'tl-PH,fil;q=0.9,en-PH;q=0.85,en;q=0.7',
+    queries: ['philippines pinoy viral video', 'tagalog trending reels'],
+  },
+  MY: {
+    label: 'Malaysia',
+    acceptLang: 'ms-MY,ms;q=0.9,en-MY;q=0.8,en;q=0.7',
+    queries: ['video viral malaysia terkini', 'malaysia trending reels'],
+  },
+  TH: {
+    label: 'Thailand',
+    acceptLang: 'th-TH,th;q=0.95,en;q=0.7',
+    queries: ['คลิปไวรัล ประเทศไทย', 'thai viral video'],
+  },
+  VN: {
+    label: 'Vietnam',
+    acceptLang: 'vi-VN,vi;q=0.95,en;q=0.7',
+    queries: ['video viral viet nam moi nhat', 'vietnam trending reels'],
+  },
+  BR: {
+    label: 'Brazil',
+    acceptLang: 'pt-BR,pt;q=0.95,en;q=0.7',
+    queries: ['videos virais brasil', 'reels virais brasil hoje'],
+  },
+  MX: {
+    label: 'Mexico',
+    acceptLang: 'es-MX,es;q=0.95,en;q=0.7',
+    queries: ['videos virales mexico hoy', 'reels virales mexico'],
+  },
+  ES: {
+    label: 'Spain',
+    acceptLang: 'es-ES,es;q=0.95,en;q=0.7',
+    queries: ['videos virales espana', 'tendencias videos espana'],
+  },
+  TR: {
+    label: 'Turkey',
+    acceptLang: 'tr-TR,tr;q=0.95,en;q=0.7',
+    queries: ['turkiye viral videolar', 'kesfet viral video turkce'],
+  },
+  SA: {
+    label: 'Saudi Arabia',
+    acceptLang: 'ar-SA,ar;q=0.95,en;q=0.7',
+    queries: ['فيديو ترند السعودية', 'viral video arabic'],
+  },
+  AE: {
+    label: 'UAE',
+    acceptLang: 'ar-AE,ar;q=0.9,en-AE;q=0.85,en;q=0.7',
+    queries: ['dubai uae viral video', 'فيديو ترند الامارات'],
+  },
+  EG: {
+    label: 'Egypt',
+    acceptLang: 'ar-EG,ar;q=0.95,en;q=0.7',
+    queries: ['فيديو ترند مصر', 'egypt viral video'],
+  },
+  NG: {
+    label: 'Nigeria',
+    acceptLang: 'en-NG,en;q=0.9',
+    queries: ['nigeria naija viral video', 'lagos trending comedy reels'],
+  },
+  GB: {
+    label: 'UK',
+    acceptLang: 'en-GB,en;q=0.9',
+    queries: ['uk viral videos trending', 'british viral reels'],
+  },
+  US: {
+    label: 'USA',
+    acceptLang: 'en-US,en;q=0.9',
+    queries: ['viral reels trending today', 'trending funny viral videos'],
+  },
+};
+
 async function getTrending(regionCode = 'US', maxResults = 20) {
-  const code = (regionCode || 'US').toUpperCase();
+  const rawCode = (regionCode || 'US').toUpperCase().trim();
+  const baseCode = rawCode.split('-')[0];
   const max = Math.min(Number(maxResults) || 20, 50);
+
+  const regionCfg =
+    FACEBOOK_REGION_DISCOVERY[rawCode] ||
+    FACEBOOK_REGION_DISCOVERY[baseCode] || {
+      label: baseCode,
+      acceptLang: 'en-US,en;q=0.9',
+      queries: [`${baseCode} viral videos trending`, 'viral reels trending today'],
+    };
+
+  const regionPopularBadge = `🔥 Popular in ${regionCfg.label}`;
 
   // 1. Try Live Puppeteer Scraping if available
   if (isPuppeteerAvailable()) {
@@ -839,134 +958,227 @@ async function getTrending(regionCode = 'US', maxResults = 20) {
       await page.setViewport({ width: 1440, height: 900 }).catch(() => {});
       await page.setUserAgent(getDefaultUserAgent());
 
-      await ensureLogin(page).catch(() => {});
-
-      let targetUrl = code === 'IN'
-        ? 'https://www.facebook.com/watch'
-        : 'https://www.facebook.com/watch';
-
-      console.log(`🌐 Scraping Facebook trending videos from: ${targetUrl}`);
-      await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 35000 }).catch(() => {});
-      await delay(3000);
-      await dismissOverlays(page);
-
-      // Scroll 5 times to trigger lazy loading of distinct video cards
-      for (let s = 0; s < 5; s++) {
-        await page.evaluate(() => window.scrollBy(0, 1500));
-        await delay(1200);
+      // Authenticate using the active rotated Facebook account (not just legacy single file)
+      const account = getNextAccount();
+      const cookiesToUse = account ? account.cookies : loadSavedCookies();
+      if (Array.isArray(cookiesToUse) && cookiesToUse.length > 0) {
+        await ensureLogin(page, cookiesToUse, account ? account.name : 'Facebook Account').catch(() => {});
       }
 
-      const scraped = await page.evaluate((limit) => {
-        const results = [];
-        const seenIds = new Set();
-        const seenTitles = new Set();
+      // Apply target region's Accept-Language AFTER ensureLogin so Facebook prioritizes regional content
+      // even when the residential proxy / server IP is in US, SG, or Europe.
+      await page.setExtraHTTPHeaders({
+        'Accept-Language': regionCfg.acceptLang,
+      }).catch(() => {});
 
-        function getFbId(url) {
-          if (!url) return null;
-          const v = url.match(/[?&]v=(\d+)/);
-          if (v) return v[1];
-          const r = url.match(/\/(?:reel|videos)\/(\d+)/);
-          if (r) return r[1];
-          const m = url.match(/\/(\d{8,20})/);
-          if (m) return m[1];
-          return null;
+      // Build targeted regional search URLs so India (IN / IN-HG) and other countries
+      // fetch authentic regional videos/reels instead of generic IP-based /watch feeds.
+      const queries = regionCfg.queries || ['viral video'];
+      const startIdx = Math.floor(Math.random() * queries.length);
+      const q1 = queries[startIdx];
+      const q2 = queries[(startIdx + 1) % queries.length];
+
+      const candidateUrls = [
+        `https://www.facebook.com/watch/search/?q=${encodeURIComponent(q1)}`,
+        `https://www.facebook.com/search/videos/?q=${encodeURIComponent(q1)}`,
+      ];
+      if (q2 && q2 !== q1) {
+        candidateUrls.push(`https://www.facebook.com/watch/search/?q=${encodeURIComponent(q2)}`);
+      }
+      if (baseCode === 'US') {
+        candidateUrls.push('https://www.facebook.com/watch');
+      }
+
+      const collected = [];
+      const seenVideoIds = new Set();
+      const seenTitles = new Set();
+
+      for (const targetUrl of candidateUrls) {
+        if (collected.length >= max) break;
+
+        console.log(`🌐 Scraping Facebook [${rawCode}] videos from: ${targetUrl}`);
+        await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 35000 }).catch(() => {});
+
+        await page.waitForFunction(() => {
+          return document.querySelectorAll('a[href*="/watch"], a[href*="/reel"], a[href*="/videos/"]').length > 2;
+        }, { timeout: 12000 }).catch(() => {});
+
+        await delay(2200);
+        await dismissOverlays(page);
+
+        // Check if blocked by guest login wall
+        const hitLoginWall = await page.evaluate(() => {
+          const u = window.location.href;
+          if (u.includes('/login') || u.includes('/checkpoint')) return true;
+          const hasLoginForm = !!document.querySelector('form input[name="email"]');
+          const videoLinks = document.querySelectorAll('a[href*="/reel/"], a[href*="/videos/"], a[href*="?v="]').length;
+          return hasLoginForm && videoLinks === 0;
+        }).catch(() => false);
+
+        if (hitLoginWall) {
+          console.warn('⚠️ Facebook presented login wall during trending scrape — ensure active Facebook cookies & residential proxy are enabled.');
+          break;
         }
 
-        // Find all links to videos or reels
-        const links = Array.from(document.querySelectorAll('a[href*="/watch"], a[href*="/reel/"], a[href*="/videos/"]'));
+        // Scroll to trigger lazy loading of video cards
+        for (let s = 0; s < 4; s++) {
+          await page.evaluate(() => window.scrollBy(0, 1400)).catch(() => {});
+          await delay(1000);
+        }
 
-        for (const a of links) {
-          if (results.length >= limit) break;
-          const rawHref = a.href || '';
-          if (!rawHref) continue;
+        // Save debug screenshot of the live regional Facebook feed
+        try {
+          await page.screenshot({ path: path.join(__dirname, '..', 'public', 'facebook_trending_debug.png') });
+        } catch {}
 
-          const vidId = getFbId(rawHref);
-          if (vidId && seenIds.has(vidId)) continue;
+        const batch = await page.evaluate((limit) => {
+          const items = [];
+          const UI_NOISE = new Set([
+            'watch', 'home', 'live', 'reels', 'shows', 'explore', 'saved videos',
+            'your videos', 'log in', 'sign up', 'facebook', 'video', 'videos',
+          ]);
 
-          // Find card container
-          const card = a.closest('div[role="article"]') || a.closest('div[role="feed"] > div') || a.parentElement;
-          
-          // Title / Caption
-          const textEl = card ? card.querySelector('div[dir="auto"], h2, [class*="text"], span') : a;
-          const title = (textEl ? textEl.innerText : a.innerText || '').trim().replace(/\s+/g, ' ');
-          if (title && seenTitles.has(title.toLowerCase())) continue;
-
-          // Thumbnail image
-          const img = card ? card.querySelector('img[src*="fbcdn"], img[src*="scontent"], img') : a.querySelector('img');
-          const thumb = img ? img.src : '';
-
-          // Creator / Channel
-          const authorEl = card ? card.querySelector('strong, h3, a[role="link"] span') : null;
-          const channel = (authorEl ? authorEl.innerText : 'Facebook Creator').trim();
-
-          // Standardized URL
-          let cleanHref = rawHref;
-          if (vidId) {
-            cleanHref = rawHref.includes('/reel/') 
-              ? `https://www.facebook.com/reel/${vidId}`
-              : `https://www.facebook.com/watch/?v=${vidId}`;
-            seenIds.add(vidId);
-          } else {
-            cleanHref = rawHref.split('?')[0];
-            if (seenIds.has(cleanHref)) continue;
-            seenIds.add(cleanHref);
+          function getFbId(url) {
+            if (!url) return null;
+            const v = url.match(/[?&]v=(\d{6,25})/);
+            if (v) return v[1];
+            const r = url.match(/\/(?:reel|reels|videos)\/(\d{6,25})/);
+            if (r) return r[1];
+            return null;
           }
 
-          if (title) seenTitles.add(title.toLowerCase());
+          const links = Array.from(
+            document.querySelectorAll('a[href*="/watch"], a[href*="/reel/"], a[href*="/reels/"], a[href*="/videos/"]')
+          );
 
-          results.push({
-            id: vidId ? `fb_${vidId}` : `fb_${Date.now()}_${results.length}`,
-            title: title ? title.slice(0, 100) : `Trending Facebook Video #${results.length + 1}`,
-            url: cleanHref,
-            thumbnail: thumb || 'https://images.unsplash.com/photo-1611162617213-7d7a39e9b1d7?w=600&auto=format&fit=crop&q=80',
-            channel: channel || 'Facebook Watch',
-            views: '🔥 Viral',
+          for (const a of links) {
+            if (items.length >= limit) break;
+            const rawHref = a.href || '';
+            if (!rawHref) continue;
+
+            // Skip sidebar navigation hubs & non-video routes
+            if (
+              rawHref.includes('/search') ||
+              rawHref.includes('/topic/') ||
+              rawHref.includes('/shows') ||
+              rawHref.includes('/live') ||
+              rawHref.includes('/saved') ||
+              rawHref.includes('/hashtag/') ||
+              rawHref.includes('/login')
+            ) continue;
+
+            // Strictly require a real numeric Facebook Video or Reel ID
+            const vidId = getFbId(rawHref);
+            if (!vidId) continue;
+
+            const card = a.closest('div[role="article"]') || a.closest('div[role="feed"] > div') || a.parentElement;
+
+            // Extract meaningful caption/title (skip duration badges like "0:45" or single-word nav labels)
+            let title = '';
+            const textNodes = card
+              ? Array.from(card.querySelectorAll('div[dir="auto"], span[dir="auto"], h2, h3'))
+              : [a];
+            for (const node of textNodes) {
+              const txt = (node.innerText || '').trim().replace(/\s+/g, ' ');
+              if (!txt || txt.length < 6) continue;
+              if (/^\d{1,2}:\d{2}(:\d{2})?$/.test(txt)) continue;
+              if (UI_NOISE.has(txt.toLowerCase())) continue;
+              title = txt;
+              break;
+            }
+            if (!title) {
+              const fallbackTxt = (a.getAttribute('aria-label') || a.innerText || '').trim().replace(/\s+/g, ' ');
+              if (fallbackTxt.length >= 6 && !UI_NOISE.has(fallbackTxt.toLowerCase())) {
+                title = fallbackTxt;
+              }
+            }
+
+            const img = card ? card.querySelector('img[src*="fbcdn"], img[src*="scontent"], img') : a.querySelector('img');
+            const thumb = img && img.src && img.src.startsWith('http') ? img.src : '';
+
+            const authorEl = card ? card.querySelector('strong, h3 span, a[role="link"] span') : null;
+            const authorTxt = (authorEl ? authorEl.innerText : '').trim().replace(/\s+/g, ' ');
+            const channel = (authorTxt && !UI_NOISE.has(authorTxt.toLowerCase()) && !/^\d{1,2}:\d{2}$/.test(authorTxt))
+              ? authorTxt
+              : '';
+
+            const isReel = rawHref.includes('/reel/') || rawHref.includes('/reels/');
+            const cleanHref = isReel
+              ? `https://www.facebook.com/reel/${vidId}`
+              : `https://www.facebook.com/watch/?v=${vidId}`;
+
+            items.push({
+              vidId,
+              title,
+              url: cleanHref,
+              thumbnail: thumb,
+              channel,
+              isReel,
+            });
+          }
+          return items;
+        }, max * 2);
+
+        for (const item of batch) {
+          if (collected.length >= max) break;
+          if (seenVideoIds.has(item.vidId)) continue;
+          if (item.title && seenTitles.has(item.title.toLowerCase())) continue;
+
+          seenVideoIds.add(item.vidId);
+          if (item.title) seenTitles.add(item.title.toLowerCase());
+
+          collected.push({
+            id: `fb_${item.vidId}`,
+            title: item.title
+              ? item.title.slice(0, 110)
+              : `${regionCfg.label} Facebook ${item.isReel ? 'Reel' : 'Video'} #${collected.length + 1}`,
+            url: item.url,
+            thumbnail: item.thumbnail || 'https://images.unsplash.com/photo-1611162617213-7d7a39e9b1d7?w=600&auto=format&fit=crop&q=80',
+            channel: item.channel ? `${item.channel} • Facebook ${baseCode}` : `Facebook ${regionCfg.label}`,
+            views: `🔥 Live • ${regionCfg.label}`,
           });
         }
-        return results;
-      }, max);
+      }
 
-      if (scraped && scraped.length > 0) {
-        console.log(`✅ Scraped ${scraped.length} unique live Facebook trending videos!`);
-        if (scraped.length >= max) {
-          return scraped.slice(0, max);
+      if (collected.length > 0) {
+        console.log(`✅ Scraped ${collected.length} unique live Facebook [${rawCode}] videos/reels!`);
+        if (collected.length >= max) {
+          return collected.slice(0, max);
         }
-        // Fill remaining slots with distinct fallback items
-        const regionLabel = code === 'IN' ? '🔥 Popular in India' : `🔥 Popular in ${code}`;
-        const fallbacks = (FALLBACK_TRENDING[code] || FALLBACK_TRENDING.DEFAULT).map((item, i) => ({
-          id: `fb_fallback_${code}_${i}`,
+        // Top up remaining slots only if fewer than max live videos were found
+        const fallbackPool = FALLBACK_TRENDING[baseCode] || FALLBACK_TRENDING.DEFAULT;
+        const fallbacks = fallbackPool.map((item, i) => ({
+          id: `fb_fallback_${baseCode}_${i}`,
           title: item.title,
           url: `https://www.facebook.com/search/videos/?q=${encodeURIComponent(item.query)}`,
           thumbnail: item.thumb,
-          channel: `${item.channel} • Facebook ${code}`,
-          views: regionLabel,
+          channel: `${item.channel} • Facebook ${baseCode}`,
+          views: regionPopularBadge,
         }));
-        const combined = [...scraped];
         for (const fb of fallbacks) {
-          if (combined.length >= max) break;
-          if (!combined.some(c => c.title === fb.title)) {
-            combined.push(fb);
+          if (collected.length >= max) break;
+          if (!collected.some(c => c.title === fb.title)) {
+            collected.push(fb);
           }
         }
-        return combined;
+        return collected;
       }
     } catch (scrapeErr) {
-      console.warn(`⚠️ Puppeteer Facebook scrape fallback: ${scrapeErr.message}`);
+      console.warn(`⚠️ Puppeteer Facebook [${rawCode}] scrape fallback: ${scrapeErr.message}`);
     } finally {
       if (page) await page.close().catch(() => {});
     }
   }
 
-  // 2. High Quality HD Previews Fallback
-  const list = FALLBACK_TRENDING[code] || FALLBACK_TRENDING.DEFAULT;
-  const regionLabel = code === 'IN' ? '🔥 Popular in India' : `🔥 Popular in ${code}`;
+  // 2. Curated Regional Search Topics Fallback (auto-resolved to direct video by resolveDirectVideoUrl on post)
+  const list = FALLBACK_TRENDING[baseCode] || FALLBACK_TRENDING.DEFAULT;
   return list.slice(0, max).map((item, i) => ({
-    id: `fb_${code}_${i}`,
+    id: `fb_${baseCode}_${i}`,
     title: item.title,
     url: `https://www.facebook.com/search/videos/?q=${encodeURIComponent(item.query)}`,
     thumbnail: item.thumb,
-    channel: `${item.channel} • Facebook ${code}`,
-    views: regionLabel,
+    channel: `${item.channel} • Facebook ${baseCode}`,
+    views: regionPopularBadge,
   }));
 }
 

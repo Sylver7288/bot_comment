@@ -267,7 +267,7 @@ const TRENDS24_COUNTRY_MAP = {
 };
 
 async function getTrending(regionCode = 'US', maxResults = 20) {
-  const code = (regionCode || 'US').toUpperCase();
+  const code = (regionCode || 'US').toUpperCase().split('-')[0];
   const countrySlug = TRENDS24_COUNTRY_MAP[code] || 'united-states';
   const url = `https://trends24.in/${countrySlug}/`;
 

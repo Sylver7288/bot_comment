@@ -797,7 +797,7 @@ async function getTrendingVideos(regionCode = 'ID', maxResults = 20) {
     const response = await youtube.videos.list({
       part: 'snippet,statistics',
       chart: 'mostPopular',
-      regionCode,
+      regionCode: (regionCode || 'US').substring(0, 2),
       maxResults,
     });
     return (response.data.items || []).map(video => ({
@@ -1670,7 +1670,9 @@ app.get('/api/trending', requireAuth, async (req, res) => {
       if (!p || !p.getTrending) {
         return res.status(400).json({ error: `${platform} does not support trending` });
       }
-      if (!p.isConfigured()) {
+      // Only Reddit's Snoowrap trending requires API OAuth upfront; Facebook, Twitter/X, Instagram,
+      // Telegram, and TikTok can discover trending content via public feeds / saved cookies / fallbacks.
+      if (platform === 'reddit' && !p.isConfigured()) {
         return res.status(400).json({ error: `${p.name} is not configured` });
       }
       videos = await p.getTrending(region, parseInt(max));

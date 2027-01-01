@@ -240,8 +240,9 @@ async function postComment(threadUrl, comment) {
 async function getTrending(regionCode = 'US', maxResults = 20) {
   if (!isConfigured()) throw new Error('Reddit credentials not configured');
 
+  const baseRegion = (regionCode || 'US').toUpperCase().split('-')[0];
   const r        = getClient();
-  const subs     = COUNTRY_SUBREDDITS[regionCode] || COUNTRY_SUBREDDITS.DEFAULT;
+  const subs     = COUNTRY_SUBREDDITS[baseRegion] || COUNTRY_SUBREDDITS.DEFAULT;
   const perSub   = Math.ceil(maxResults / subs.length);
   const allPosts = [];
 

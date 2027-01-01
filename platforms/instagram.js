@@ -417,7 +417,7 @@ const INSTAGRAM_COUNTRY_TAGS = {
 };
 
 async function getTrending(regionCode = 'US', maxResults = 20) {
-  const code = (regionCode || 'US').toUpperCase();
+  const code = (regionCode || 'US').toUpperCase().split('-')[0];
   const tags = INSTAGRAM_COUNTRY_TAGS[code] || INSTAGRAM_COUNTRY_TAGS.DEFAULT;
 
   return tags.slice(0, maxResults).map((tag, i) => ({
