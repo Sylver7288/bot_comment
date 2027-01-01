@@ -6,17 +6,17 @@ const path = require('path');
 let puppeteer;
 
 try {
-  puppeteer = require('puppeteer-extra');
-  const StealthPlugin = require('puppeteer-extra-plugin-stealth');
-  puppeteer.use(StealthPlugin());
-  console.log('✅ Puppeteer loaded with stealth plugin');
+  // Use native Puppeteer v22+ directly with modern evaluateOnNewDocument stealth evasions
+  // (avoids puppeteer-extra-plugin-stealth@2.11 "Requesting main frame too early!" & TargetCloseError crashes on Node 20+/24+)
+  puppeteer = require('puppeteer');
+  console.log('✅ Puppeteer loaded with native stealth evasions');
 } catch {
   try {
-    puppeteer = require('puppeteer');
-    console.log('✅ Puppeteer loaded (no stealth plugin)');
+    puppeteer = require('puppeteer-extra');
+    console.log('✅ Puppeteer-extra loaded');
   } catch {
     puppeteer = null;
-    console.warn('⚠️ Puppeteer not installed — TikTok/Instagram disabled');
+    console.warn('⚠️ Puppeteer not installed — TikTok/Instagram/Facebook disabled');
   }
 }
 
@@ -101,8 +101,28 @@ async function getBrowser() {
   return browser;
 }
 
+async function applyStealthEvasions(page) {
+  try {
+    await page.evaluateOnNewDocument(() => {
+      Object.defineProperty(navigator, 'webdriver', { get: () => false });
+      if (!window.chrome) {
+        window.chrome = { runtime: {}, loadTimes: () => ({}), csi: () => ({}) };
+      }
+      Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en'] });
+      Object.defineProperty(navigator, 'plugins', {
+        get: () => [
+          { name: 'Chrome PDF Plugin', filename: 'internal-pdf-viewer' },
+          { name: 'Chrome PDF Viewer', filename: 'mhjfbmdgcfjbbpaeojofohoefgiehjai' },
+          { name: 'Native Client', filename: 'internal-nacl-plugin' },
+        ],
+      });
+    });
+  } catch {}
+}
+
 async function newPageWithProxy(browserInstance) {
   const page = await browserInstance.newPage();
+  await applyStealthEvasions(page);
   if (process.env.PROXYLAB_ENABLED === 'true' && process.env.PROXYLAB_USERNAME && process.env.PROXYLAB_PASSWORD) {
     let uname = (process.env.PROXYLAB_USERNAME || '').trim();
     if (uname.includes('session-') && !uname.includes('_life-')) {
