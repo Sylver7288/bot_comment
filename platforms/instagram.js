@@ -298,6 +298,23 @@ async function postComment(postUrl, comment) {
       });
     } catch {}
 
+    // If user passed an /explore/tags/ hub URL from Trending, resolve the top post or reel first
+    if (/\/explore(\/|$)|\/tags\//i.test(cleanUrl)) {
+      console.log(`🔍 Instagram tag/explore page detected (${cleanUrl}) — resolving top post/reel...`);
+      const resolvedPostUrl = await page.evaluate(() => {
+        const link = document.querySelector('a[href*="/reel/"], a[href*="/p/"]');
+        return link ? link.href : null;
+      }).catch(() => null);
+      if (resolvedPostUrl) {
+        cleanUrl = resolvedPostUrl.split('?')[0];
+        console.log(`🎬 Auto-resolved Instagram tag page to post: ${cleanUrl}`);
+        await page.goto(cleanUrl, { waitUntil: 'domcontentloaded', timeout: 35000 }).catch(() => {});
+        await delay(3000);
+      } else {
+        throw new Error(`No public post or reel found on Instagram tag page "${cleanUrl}". Paste a direct /p/ or /reel/ URL.`);
+      }
+    }
+
     const commentInputSelectors = [
       'textarea[aria-label*="comment" i]',
       'textarea[placeholder*="comment" i]',

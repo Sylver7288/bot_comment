@@ -249,19 +249,36 @@ function saveAccount(name, cookiesData, targetId = null) {
 
   const dir = getAccountsDir();
   const existingFiles = fs.readdirSync(dir).filter(f => f.endsWith('.json'));
-  const cleanName = (name || '').trim() || (existingFiles.length === 0 ? 'TikTok Account' : `Account ${existingFiles.length + 1}`);
+  const hasExplicitName = Boolean(name && String(name).trim());
+  const cleanName = hasExplicitName
+    ? String(name).trim()
+    : (existingFiles.length === 0 ? 'TikTok Account 1' : `TikTok Account ${existingFiles.length + 1}`);
+
+  const existingAccounts = existingFiles.map(f => {
+    try { return JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); } catch { return null; }
+  }).filter(Boolean);
 
   let id = targetId;
+  let prevPostsCount = 0;
+  let prevAddedAt = null;
   if (!id) {
-    // If only 1 account exists, update it rather than creating a duplicate ghost account
-    if (existingFiles.length === 1) {
-      id = existingFiles[0].replace('.json', '');
+    // Only update an existing profile if the user explicitly entered the exact same account name;
+    // otherwise create a distinct account file so multi-account rotation works past 1 account.
+    const match = hasExplicitName
+      ? existingAccounts.find(a => (a.name || '').toLowerCase() === cleanName.toLowerCase())
+      : null;
+    if (match && match.id) {
+      id = match.id;
+      prevPostsCount = match.postsCount || 0;
+      prevAddedAt = match.addedAt || null;
     } else {
-      const existing = existingFiles.map(f => {
-        try { return JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); } catch { return null; }
-      }).filter(Boolean);
-      const match = existing.find(a => a.name === cleanName || a.id === 'acc_default');
-      id = match ? match.id : ('acc_' + Date.now());
+      id = 'acc_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+    }
+  } else {
+    const match = existingAccounts.find(a => a.id === id);
+    if (match) {
+      prevPostsCount = match.postsCount || 0;
+      prevAddedAt = match.addedAt || null;
     }
   }
 
@@ -270,8 +287,8 @@ function saveAccount(name, cookiesData, targetId = null) {
     name: cleanName,
     username: cleanName.startsWith('@') ? cleanName : '',
     cookies: parsed,
-    postsCount: 0,
-    addedAt: new Date().toISOString(),
+    postsCount: prevPostsCount,
+    addedAt: prevAddedAt || new Date().toISOString(),
     lastUsed: null,
     status: 'active'
   };
@@ -451,21 +468,26 @@ async function ensureLogin(page, customCookies = null, accountName = "TikTok Acc
         });
       }
 
-      // Native Puppeteer page.setCookie
+      // Clear any stale cookies first via CDP, then apply via both Puppeteer and CDP
+      let client = null;
+      try {
+        client = await page.target().createCDPSession();
+        await client.send('Network.clearBrowserCookies').catch(() => {});
+      } catch {}
+
       try {
         await page.setCookie(...sanitizedCookies);
       } catch (scErr) {
         console.warn('⚠️ page.setCookie warning:', scErr.message);
       }
 
-      // Also set via CDP for direct network layer
-      try {
-        const client = await page.target().createCDPSession();
-        await client.send('Network.clearBrowserCookies').catch(() => {});
-        await client.send('Network.setCookies', { cookies: sanitizedCookies });
-        console.log(`🍪 Applied ${sanitizedCookies.length} TikTok cookies for [${accountName}] via Puppeteer & CDP`);
-      } catch (cdpErr) {
-        console.warn('⚠️ CDP cookie set warning:', cdpErr.message);
+      if (client) {
+        try {
+          await client.send('Network.setCookies', { cookies: sanitizedCookies });
+          console.log(`🍪 Applied ${sanitizedCookies.length} TikTok cookies for [${accountName}] via Puppeteer & CDP`);
+        } catch (cdpErr) {
+          console.warn('⚠️ CDP cookie set warning:', cdpErr.message);
+        }
       }
 
       // Set language header (Cookies are natively managed by Puppeteer/Chrome cookie jar)

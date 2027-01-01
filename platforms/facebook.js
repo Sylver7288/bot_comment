@@ -932,13 +932,14 @@ async function getTrending(regionCode = 'US', maxResults = 20) {
           return scraped.slice(0, max);
         }
         // Fill remaining slots with distinct fallback items
+        const regionLabel = code === 'IN' ? '🔥 Popular in India' : `🔥 Popular in ${code}`;
         const fallbacks = (FALLBACK_TRENDING[code] || FALLBACK_TRENDING.DEFAULT).map((item, i) => ({
           id: `fb_fallback_${code}_${i}`,
           title: item.title,
           url: `https://www.facebook.com/search/videos/?q=${encodeURIComponent(item.query)}`,
           thumbnail: item.thumb,
-          channel: `${item.channel} • Facebook IN`,
-          views: '🔥 Popular in India',
+          channel: `${item.channel} • Facebook ${code}`,
+          views: regionLabel,
         }));
         const combined = [...scraped];
         for (const fb of fallbacks) {
@@ -958,13 +959,14 @@ async function getTrending(regionCode = 'US', maxResults = 20) {
 
   // 2. High Quality HD Previews Fallback
   const list = FALLBACK_TRENDING[code] || FALLBACK_TRENDING.DEFAULT;
+  const regionLabel = code === 'IN' ? '🔥 Popular in India' : `🔥 Popular in ${code}`;
   return list.slice(0, max).map((item, i) => ({
     id: `fb_${code}_${i}`,
     title: item.title,
     url: `https://www.facebook.com/search/videos/?q=${encodeURIComponent(item.query)}`,
     thumbnail: item.thumb,
-    channel: `${item.channel} • Facebook IN`,
-    views: '🔥 Popular in India',
+    channel: `${item.channel} • Facebook ${code}`,
+    views: regionLabel,
   }));
 }
 

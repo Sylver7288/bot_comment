@@ -25,11 +25,21 @@ function isConfigured() {
 function extractChatTarget(urlOrId) {
   if (!urlOrId) return null;
   const str = String(urlOrId).trim();
-  // Numeric ID
+  // Numeric chat ID (e.g. -1001234567890)
   if (/^-?\d+$/.test(str)) return str;
-  // Handle t.me/channel or @channel
-  const match = str.match(/(?:https?:\/\/)?(?:t\.me\/)?@?([a-zA-Z0-9_]{3,})/);
-  if (match) return `@${match[1]}`;
+
+  // Private invite links cannot be resolved by Bot API username lookup
+  if (/t\.me\/(?:\+|joinchat\/)/i.test(str)) {
+    throw new Error('Private invite links (t.me/+...) require a numeric Chat ID (-100...) once the bot is added to the group');
+  }
+
+  // Handle https://t.me/s/channel, https://t.me/channel/123, t.me/channel, or @channel
+  const urlMatch = str.match(/^(?:https?:\/\/)?(?:www\.)?(?:t\.me|telegram\.me)\/(?:s\/)?([a-zA-Z0-9_]{3,})/i);
+  if (urlMatch) return `@${urlMatch[1]}`;
+
+  const handleMatch = str.match(/^@?([a-zA-Z0-9_]{3,})$/);
+  if (handleMatch) return `@${handleMatch[1]}`;
+
   return str;
 }
 
@@ -47,9 +57,12 @@ async function postComment(targetUrl, comment) {
       parse_mode: 'HTML',
       disable_web_page_preview: false,
     });
-    return { success: true, messageId: res.data.result?.message_id, platform: 'telegram' };
+    return { success: true, messageId: res.data.result?.message_id, platform: 'telegram', url: `https://t.me/${String(chatId).replace(/^@/, '')}` };
   } catch (err) {
     const tgErr = err.response?.data?.description || err.message;
+    if (/chat not found|not a member|no rights to send|need administrator rights|forbidden/i.test(tgErr)) {
+      throw new Error(`Telegram API Error (${tgErr}) — Bot API can only post in groups/channels where your bot is added as a member/admin (${chatId}).`);
+    }
     throw new Error(`Telegram API Error: ${tgErr}`);
   }
 }

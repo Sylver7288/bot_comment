@@ -52,9 +52,10 @@
 
   <!-- ═══════════════════════════════ MAIN APP ═══════════════════════════════ -->
   <div id="app" class="app hidden">
+    <div id="sidebarBackdrop" class="sidebar-backdrop"></div>
 
     <!-- ──────────────── SIDEBAR ──────────────── -->
-    <aside class="sidebar">
+    <aside class="sidebar" id="appSidebar">
       <div class="sidebar-brand">
         <div class="brand-glyph">
           <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -138,6 +139,7 @@
       <!-- Header -->
       <header class="header">
         <div class="header-left">
+          <button type="button" class="mobile-menu-btn" id="mobileMenuBtn" aria-label="Open navigation menu" title="Menu">☰</button>
           <div class="header-breadcrumbs">
             <span class="breadcrumb-root">Portal</span>
             <span class="breadcrumb-sep">/</span>

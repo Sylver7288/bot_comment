@@ -2,8 +2,6 @@
    NexusFlow / BotAdmin — Enterprise Modern SaaS Design System
    ============================================================ */
 
-@import url('https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,100..900;1,14..32,100..900&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
-
 /* ─── Global Design Tokens ───────────────────────────────── */
 :root {
   color-scheme: dark;
@@ -2229,9 +2227,50 @@ code {
   .dashboard-grid { grid-template-columns: 1fr; }
 }
 
+.mobile-menu-btn {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  color: var(--text-primary);
+  font-size: 18px;
+  flex-shrink: 0;
+}
+
+.sidebar-backdrop {
+  display: none;
+}
+
 @media (max-width: 768px) {
-  .sidebar { display: none; }
+  .mobile-menu-btn { display: inline-flex; }
+  .sidebar {
+    display: flex;
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    transform: translateX(-100%);
+    transition: transform 0.25s ease;
+    z-index: 60;
+    box-shadow: var(--shadow-lg);
+  }
+  .sidebar.mobile-open {
+    transform: translateX(0);
+  }
+  .sidebar-backdrop.active {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.6);
+    backdrop-filter: blur(4px);
+    z-index: 50;
+  }
   .header { padding: 0 16px; }
+  .page-time { display: none; }
   .content { padding: 18px 16px; }
   .stats-grid { grid-template-columns: 1fr; }
   .trending-controls { flex-direction: column; align-items: stretch; }

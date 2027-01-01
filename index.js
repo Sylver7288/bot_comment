@@ -3,9 +3,9 @@ const { google } = require('googleapis');
 const TelegramBot = require('node-telegram-bot-api');
 const { OpenAI } = require('openai');
 const { HttpsProxyAgent } = require('https-proxy-agent');
-const fetch = require('node-fetch');
 require('dotenv').config();
 const fs = require('fs');
+const path = require('path');
 const axios = require('axios');
 
 // 🔐 Environment Variables
@@ -30,8 +30,8 @@ function generateProxyLabProxy(username) {
         return null;
     }
 
-    // Basic ProxyLab proxy format
-    return `http://${PROXYLAB_USERNAME}:${PROXYLAB_PASSWORD}@${PROXYLAB_HOST}:${PROXYLAB_PORT}`;
+    // URL-encoded ProxyLab proxy format
+    return `http://${encodeURIComponent(PROXYLAB_USERNAME)}:${encodeURIComponent(PROXYLAB_PASSWORD)}@${PROXYLAB_HOST}:${PROXYLAB_PORT}`;
 }
 
 // 🌐 IP Check
@@ -64,46 +64,61 @@ const openai = openaiApiKey ? new OpenAI({ apiKey: openaiApiKey }) : null;
 if (!fs.existsSync('tokens')) {
     fs.mkdirSync('tokens', { recursive: true });
 }
-const tokenFiles = fs.readdirSync('tokens').filter(file => file.endsWith('.json') && !file.includes('tiktok_cookies'));
+const tokenFiles = fs.readdirSync('tokens').filter(file =>
+    file.endsWith('.json') &&
+    !file.includes('tiktok') &&
+    !file.includes('facebook') &&
+    !file.includes('instagram') &&
+    !file.includes('twitter') &&
+    !file.includes('reddit')
+);
 
 const users = tokenFiles.map(file => {
-    const credentials = JSON.parse(fs.readFileSync(`tokens/${file}`));
-    const oauth2Client = new google.auth.OAuth2(CLIENT_ID, CLIENT_SECRET, REDIRECT_URI);
-    oauth2Client.setCredentials(credentials);
+    try {
+        const credentials = JSON.parse(fs.readFileSync(`tokens/${file}`, 'utf8'));
+        if (!credentials || (!credentials.access_token && !credentials.refresh_token)) {
+            return null;
+        }
+        const oauth2Client = new google.auth.OAuth2(CLIENT_ID, CLIENT_SECRET, REDIRECT_URI);
+        oauth2Client.setCredentials(credentials);
 
-    const proxyUrl = generateProxyLabProxy(file.replace('.json', ''));
-    let agent = null;
+        const proxyUrl = generateProxyLabProxy(file.replace('.json', ''));
+        let agent = null;
 
-    if (proxyUrl) {
-        agent = new HttpsProxyAgent(proxyUrl);
-        getCurrentIP(agent, file.replace('.json', ''));
-        console.log(`✅ Using ProxyLab proxy for ${file.replace('.json', '')}`);
-    } else {
-        console.warn(`⚠️ ProxyLab not configured for ${file.replace('.json', '')}. Using direct connection.`);
+        if (proxyUrl) {
+            agent = new HttpsProxyAgent(proxyUrl);
+            getCurrentIP(agent, file.replace('.json', ''));
+            console.log(`✅ Using ProxyLab proxy for ${file.replace('.json', '')}`);
+        } else {
+            console.warn(`⚠️ ProxyLab not configured for ${file.replace('.json', '')}. Using direct connection.`);
+        }
+
+        if (agent) {
+            oauth2Client.transporter = {
+                request: (opts) => {
+                    const client = axios.create({
+                        httpsAgent: agent,
+                        proxy: false,
+                    });
+                    return client.request({
+                        url: opts.url,
+                        method: opts.method,
+                        headers: opts.headers,
+                        data: opts.data,
+                        params: opts.params,
+                        responseType: 'json',
+                    });
+                }
+            };
+        }
+
+        console.log(`✅ Loaded credentials for ${file.replace('.json', '')}`);
+        return { username: file.replace('.json', ''), auth: oauth2Client, credentials, agent };
+    } catch (err) {
+        console.error(`❌ Failed to load token file ${file}:`, err.message);
+        return null;
     }
-
-    if (agent) {
-        oauth2Client.transporter = {
-            request: (opts) => {
-                const client = axios.create({
-                    httpsAgent: agent,
-                    proxy: false,
-                });
-                return client.request({
-                    url: opts.url,
-                    method: opts.method,
-                    headers: opts.headers,
-                    data: opts.data,
-                    params: opts.params,
-                    responseType: 'json',
-                });
-            }
-        };
-    }
-
-    console.log(`✅ Loaded credentials for ${file.replace('.json', '')} with ProxyLab`);
-    return { username: file.replace('.json', ''), auth: oauth2Client, credentials, agent };
-});
+}).filter(Boolean);
 
 if (users.length === 0) {
     console.warn("⚠️ No authenticated Google accounts found in tokens/. Run the admin panel or get_token.js to add accounts.");
@@ -123,8 +138,11 @@ function delay(ms) {
 }
 
 function extractVideoId(url) {
-    const regex = /(?:https?:\/\/)?(?:www\.)?(?:youtube\.com\/(?:shorts\/|watch\?v=)|youtu\.be\/)([^"&?/\s]{11})/;
-    const match = url.match(regex);
+    if (!url) return null;
+    const str = String(url).trim();
+    if (/^[a-zA-Z0-9_-]{11}$/.test(str)) return str;
+    const regex = /(?:https?:\/\/)?(?:www\.|m\.)?(?:youtube\.com\/(?:shorts\/|live\/|embed\/|v\/|watch\?(?:.*&)?v=)|youtu\.be\/)([a-zA-Z0-9_-]{11})/;
+    const match = str.match(regex);
     return match ? match[1] : null;
 }
 
@@ -154,7 +172,7 @@ async function getCommentsOrMetadata(videoId, youtube) {
 
         const videoRes = await youtube.videos.list({ part: 'snippet', id: videoId });
         const video = videoRes.data.items?.[0]?.snippet;
-        const combined = `${video.title || ''}\n\n${video.description || ''}`.trim();
+        const combined = `${video?.title || ''}\n\n${video?.description || ''}`.trim();
         return { type: 'metadata', data: combined || 'a YouTube video' };
     } catch (error) {
         console.error('❌ Error fetching video data:', error.message);
@@ -224,32 +242,54 @@ function randomizeStyle(reply) {
     return styles[Math.floor(Math.random() * styles.length)](reply);
 }
 
-async function generateReply(input, sourceType) {
+function loadKeywords() {
     try {
-        const keywords = ['GOLD888', 'POLASLOT88', 'WINGS365'];
-        const chosenKeyword = keywords[Math.floor(Math.random() * keywords.length)];
+        const kwFile = path.join(__dirname, 'keywords.json');
+        if (fs.existsSync(kwFile)) {
+            const parsed = JSON.parse(fs.readFileSync(kwFile, 'utf8'));
+            if (Array.isArray(parsed)) return parsed.filter(Boolean);
+        }
+    } catch {}
+    return ['TEENPATTISTARS', 'TPS', 'S777'];
+}
 
+async function generateReply(input, sourceType) {
+    const keywords = loadKeywords();
+    const hasKeyword = keywords.length > 0;
+    const chosenKeyword = hasKeyword ? keywords[Math.floor(Math.random() * keywords.length)] : '';
+    try {
         if (!openai) {
             console.warn('⚠️ OpenAI API key not configured. Using fallback comment template.');
+            if (!hasKeyword) return 'Mantap banget videonya! 🔥';
             return injectRandomEmojis(obfuscateKeyword(`Kinda vibing with this one. #${chosenKeyword}`, chosenKeyword), 'gambling');
         }
 
-        const prompt = sourceType === 'comments'
-            ? `Respond casually and naturally to this YouTube comment like a real viewer use always indonesian language. Make it one sentence, avoid generic phrases like "thanks" or "great video"[...]`
-            : `Write a short, natural-sounding one-sentence YouTube comment about this video. Avoid generic praise. Make it feel like a real viewer reaction ,always in indonesian langauge, and in[...]`;
+        const prompt = hasKeyword
+            ? (sourceType === 'comments'
+                ? `Respond casually and naturally to this YouTube comment like a real viewer in Indonesian language. Make it one sentence, avoid generic phrases like "thanks" or "great video". Subtly mention the keyword #${chosenKeyword} at the end (preserve exact characters). Comment: "${input}"`
+                : `Write a short, natural-sounding one-sentence YouTube comment about this video in Indonesian language. Avoid generic praise. Make it feel like a real viewer reaction and subtly mention the keyword #${chosenKeyword} at the end (preserve exact characters). Video info: "${input}"`)
+            : (sourceType === 'comments'
+                ? `Respond casually and naturally to this YouTube comment like a real viewer in Indonesian language. Make it one sentence, avoid generic phrases like "thanks" or "great video". Do NOT mention any brand, keyword, or hashtag. Comment: "${input}"`
+                : `Write a short, natural-sounding one-sentence YouTube comment about this video in Indonesian language. Avoid generic praise. Make it feel like a real viewer reaction with no hashtags or brand names. Video info: "${input}"`);
+
         const response = await openai.chat.completions.create({
             model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
             messages: [{ role: 'user', content: prompt }],
         });
         let reply = response.choices[0]?.message?.content?.trim();
-        if (!reply || reply.length < 3) reply = `This part really hit different. #${chosenKeyword}`;
-        reply = obfuscateKeyword(reply, chosenKeyword);
-        reply = injectRandomEmojis(reply, 'gambling');
+        if (!reply || reply.length < 3) {
+            reply = hasKeyword ? `This part really hit different. #${chosenKeyword}` : 'Bagian ini keren banget! 🔥';
+        }
+        if (hasKeyword) {
+            reply = obfuscateKeyword(reply, chosenKeyword);
+            reply = injectRandomEmojis(reply, 'gambling');
+        }
         reply = randomizeStyle(reply);
         return reply;
     } catch (error) {
         console.error('❌ Error generating AI response:', error.message);
-        return injectRandomEmojis(obfuscateKeyword(`Kinda vibing with this one. #gold888`, 'gold888'), 'gambling');
+        if (!hasKeyword) return 'Keren banget kontennya! 🔥';
+        return injectRandomEmojis(obfuscateKeyword(`Kinda vibing with this one. #${chosenKeyword}`, chosenKeyword), 'gambling');
     }
 }
 

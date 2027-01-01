@@ -28,7 +28,7 @@ const IDLE_TIMEOUT = 10 * 60 * 1000; // close after 10 min idle
 async function getBrowser() {
   if (!puppeteer) throw new Error('Puppeteer not installed. Run: npm install puppeteer');
 
-  const proxyKey = `${process.env.PROXYLAB_ENABLED}:${process.env.PROXYLAB_HOST}:${process.env.PROXYLAB_PORT}:${process.env.PROXYLAB_USERNAME}`;
+  const proxyKey = `${process.env.PROXYLAB_ENABLED}:${process.env.PROXYLAB_HOST}:${process.env.PROXYLAB_PORT}:${process.env.PROXYLAB_USERNAME}:${process.env.PROXYLAB_PASSWORD || ''}`;
 
   if (browser) {
     try {
@@ -140,13 +140,12 @@ function rotateProxySession() {
 
   // Persist to .env if present
   try {
-    const fs = require('fs');
-    const path = require('path');
+    const cleanUpdated = String(updatedUsername).replace(/[\r\n]+/g, '');
     const envPath = path.join(__dirname, '..', '.env');
     if (fs.existsSync(envPath)) {
       let content = fs.readFileSync(envPath, 'utf8');
       if (content.includes('PROXYLAB_USERNAME=')) {
-        content = content.replace(/PROXYLAB_USERNAME=.*/g, `PROXYLAB_USERNAME=${updatedUsername}`);
+        content = content.replace(/^PROXYLAB_USERNAME=.*/gm, () => `PROXYLAB_USERNAME=${cleanUpdated}`);
         fs.writeFileSync(envPath, content, 'utf8');
       }
     }

@@ -1,4 +1,6 @@
 {
+  "name": "nexusflow-bot-comment",
+  "version": "2.8.0",
   "scripts": {
     "start": "node server.js",
     "bot": "node index.js",

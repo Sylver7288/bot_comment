@@ -124,6 +124,7 @@ async function handleLogin(e) {
 function handleLogout() {
   adminToken = null;
   localStorage.removeItem('adminToken');
+  fetch('/api/logout', { method: 'POST' }).catch(() => {});
   if (socket) socket.disconnect();
   if (statsInterval) clearInterval(statsInterval);
   document.getElementById('app').classList.add('hidden');
@@ -157,8 +158,11 @@ function showLogin() {
 
 // ─── Socket.io ───────────────────────────────────────────────
 function initSocket() {
+  if (socket) {
+    try { socket.disconnect(); } catch {}
+  }
   socket = io({
-    query: { token: adminToken || '' },
+    auth: { token: adminToken || '' },
   });
 
   socket.on('connect', () => {
@@ -236,17 +240,37 @@ function setStatus(online) {
 }
 
 // ─── Navigation ──────────────────────────────────────────────
+let navigationInitialized = false;
+function closeMobileSidebar() {
+  document.getElementById('appSidebar')?.classList.remove('mobile-open');
+  document.getElementById('sidebarBackdrop')?.classList.remove('active');
+}
+
 function setupNavigation() {
+  if (navigationInitialized) return;
+  navigationInitialized = true;
+
   document.querySelectorAll('.nav-item').forEach(item => {
     item.addEventListener('click', (e) => {
       e.preventDefault();
       switchTab(item.dataset.tab);
     });
   });
+
+  document.getElementById('mobileMenuBtn')?.addEventListener('click', () => {
+    const sb = document.getElementById('appSidebar');
+    const bd = document.getElementById('sidebarBackdrop');
+    const willOpen = !sb?.classList.contains('mobile-open');
+    sb?.classList.toggle('mobile-open', willOpen);
+    bd?.classList.toggle('active', willOpen);
+  });
+
+  document.getElementById('sidebarBackdrop')?.addEventListener('click', closeMobileSidebar);
 }
 
 function switchTab(tab) {
   currentTab = tab;
+  closeMobileSidebar();
 
   // Update nav
   document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
@@ -424,8 +448,9 @@ function renderActivity(history) {
     const d = new Date(h.time);
     const timeStr = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const targetLabel = h.label || (h.videoId ? `yt/${h.videoId}` : (h.platform || 'Comment Blast'));
-    const targetHref = h.url || (h.videoId ? `https://www.youtube.com/watch?v=${h.videoId}` : '');
-    const icon = h.icon || (h.videoId ? '🎥' : '💬');
+    const rawHref = h.url || (h.videoId ? `https://www.youtube.com/watch?v=${encodeURIComponent(h.videoId)}` : '');
+    const targetHref = safeUrl(rawHref);
+    const icon = escHtml(h.icon || (h.videoId ? '🎥' : '💬'));
     const platform = h.platform || (h.videoId ? 'YouTube' : 'Post');
     const labelHtml = targetHref
       ? `<a href="${escHtml(targetHref)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent-primary, #6366f1);text-decoration:underline;"><code>${escHtml(targetLabel)}</code></a>`
@@ -436,10 +461,10 @@ function renderActivity(history) {
         <span style="display:flex;align-items:center;gap:6px;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
           ${labelHtml}
         </span>
-        <span class="badge badge-green">${h.success || 1} ok</span>
-        ${h.failed > 0 ? `<span class="badge badge-red">${h.failed} fail</span>` : ''}
-        <span class="badge badge-cyan">${h.language || 'ID'}</span>
-        <span class="activity-meta">${timeStr}</span>
+        <span class="badge badge-green">${Number(h.success) || 1} ok</span>
+        ${h.failed > 0 ? `<span class="badge badge-red">${Number(h.failed)} fail</span>` : ''}
+        <span class="badge badge-cyan">${escHtml(h.language || 'ID')}</span>
+        <span class="activity-meta">${escHtml(timeStr)}</span>
       </div>`;
   }).join('');
 }
@@ -561,11 +586,11 @@ async function importTrendingToPostForm() {
   if (btn) btn.textContent = '⏳ Loading...';
 
   try {
-    const platform = selectedPlatforms.size > 0 ? Array.from(selectedPlatforms)[0] : 'facebook';
+    const platform = selectedPlatforms.size > 0 ? Array.from(selectedPlatforms)[0] : 'youtube';
     const countryEl = document.getElementById('postCountrySelect');
-    const countryCode = countryEl ? countryEl.value : 'IN';
+    const countryCode = (countryEl && countryEl.value) ? countryEl.value : (defaultCountry || 'ID');
 
-    const res = await api(`/api/trending?region=${countryCode}&max=10&platform=${platform}`);
+    const res = await api(`/api/trending?region=${encodeURIComponent(countryCode)}&max=10&platform=${encodeURIComponent(platform)}`);
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to fetch trending');
 
@@ -582,17 +607,29 @@ async function importTrendingToPostForm() {
       input.value = urls.join('\n');
     }
 
-    toast(`🔥 Auto-filled ${urls.length} ${platform} trending video links! Ready to blast.`, 'success');
+    toast(`🔥 Auto-filled ${urls.length} ${platform} trending links! Ready to blast.`, 'success');
   } catch (err) {
     toast(`❌ Failed to load trending: ${err.message}`, 'error');
   } finally {
-    if (btn) btn.textContent = '⚡ Auto-Fill Trending Links';
+    if (btn) btn.textContent = '⚡ Trending Videos';
   }
 }
 
 function setupTrendingTab() {
   document.getElementById('fetchTrendingBtn').addEventListener('click', fetchTrending);
 }
+
+const TRENDING_PLATFORM_META = {
+  youtube:   { name: 'YouTube',      icon: '🎥' },
+  tiktok:    { name: 'TikTok',       icon: '🎵' },
+  reddit:    { name: 'Reddit',       icon: '🟠' },
+  twitter:   { name: 'Twitter / X',  icon: '🐦' },
+  instagram: { name: 'Instagram',    icon: '📸' },
+  facebook:  { name: 'Facebook',     icon: '📘' },
+  telegram:  { name: 'Telegram',     icon: '✈️' },
+};
+
+const FALLBACK_THUMB_SVG = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='480' height='270' viewBox='0 0 480 270'%3E%3Crect width='480' height='270' fill='%2311131c'/%3E%3Ctext x='50%25' y='50%25' dominant-baseline='middle' text-anchor='middle' fill='%2364748b' font-family='sans-serif' font-size='18'%3EPreview%3C/text%3E%3C/svg%3E";
 
 async function fetchTrending() {
   const country  = getSelectedCountry('trendingCountrySelect');
@@ -604,14 +641,14 @@ async function fetchTrending() {
 
   btn.disabled = true;
   btn.textContent = '⏳ Loading...';
-  const platformName = platform === 'tiktok' ? 'TikTok' : platform === 'reddit' ? 'Reddit' : platform === 'twitter' ? 'Twitter / X' : platform === 'instagram' ? 'Instagram' : platform === 'facebook' ? 'Facebook' : 'YouTube';
+  const platformName = TRENDING_PLATFORM_META[platform]?.name || 'YouTube';
   status.textContent = `🔍 Fetching ${platformName} trending for ${country.flag} ${country.name}...`;
   status.className = 'section-status loading';
   status.classList.remove('hidden');
   grid.innerHTML = '<div class="spinner" style="margin:40px auto;grid-column:1/-1;"></div>';
 
   try {
-    const res  = await api(`/api/trending?region=${country.code}&max=${max}&platform=${platform}`);
+    const res  = await api(`/api/trending?region=${encodeURIComponent(country.code)}&max=${encodeURIComponent(max)}&platform=${encodeURIComponent(platform)}`);
     const data = await res.json();
 
     if (!res.ok) throw new Error(data.error || 'Failed to fetch');
@@ -634,7 +671,7 @@ async function fetchTrending() {
 
     status.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;width:100%;">
-        <span>✅ ${videos.length} ${platformName} trending items in ${country.flag} ${country.name}</span>
+        <span>✅ ${videos.length} ${escHtml(platformName)} trending items in ${escHtml(country.flag)} ${escHtml(country.name)}</span>
         ${videos.length > 0 ? `
           <button class="btn btn-success btn-sm" onclick="sendAllTrendingToPostComment()" style="font-weight:600;">
             🚀 Blast All ${videos.length} Links to Post Comment
@@ -648,10 +685,9 @@ async function fetchTrending() {
     } else {
       grid.innerHTML = videos.map((v, i) => videoCard(v, i + 1, country, platform)).join('');
       // Attach post buttons
-      grid.querySelectorAll('.video-post-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-          const url      = btn.dataset.url;
-          const language = country.language;
+      grid.querySelectorAll('.video-post-btn').forEach(postBtn => {
+        postBtn.addEventListener('click', () => {
+          const url = postBtn.dataset.url;
           // Fill post comment form and switch tab
           document.getElementById('videoUrlInput').value = url;
           document.getElementById('postCountrySelect').value = country.code;
@@ -661,7 +697,7 @@ async function fetchTrending() {
           selectedPlatforms.add(platform);
           renderPlatformToggles();
           switchTab('post');
-          toast(`Loaded ${platformName} video — Click "Blast Comments" to post`, 'info');
+          toast(`Loaded ${platformName} item — Click "Blast Comments" to post`, 'info');
         });
       });
     }
@@ -676,21 +712,24 @@ async function fetchTrending() {
 }
 
 function videoCard(v, rank, country, platform = 'youtube') {
-  const thumb = v.thumbnail || `https://i.ytimg.com/vi/${v.id}/mqdefault.jpg`;
-  const platformIcon = platform === 'tiktok' ? '🎵' : platform === 'reddit' ? '🟠' : platform === 'twitter' ? '🐦' : platform === 'instagram' ? '📸' : platform === 'facebook' ? '📘' : '🎥';
+  const defaultThumb = platform === 'youtube' && v.id
+    ? `https://i.ytimg.com/vi/${encodeURIComponent(v.id)}/mqdefault.jpg`
+    : FALLBACK_THUMB_SVG;
+  const thumb = safeUrl(v.thumbnail) || defaultThumb;
+  const platformIcon = TRENDING_PLATFORM_META[platform]?.icon || '🎥';
   return `
     <div class="video-card">
-      <img class="video-thumb" src="${thumb}" alt="${escHtml(v.title)}" loading="lazy" onerror="this.src='https://i.ytimg.com/vi/${v.id}/mqdefault.jpg'" />
+      <img class="video-thumb" src="${escHtml(thumb)}" alt="${escHtml(v.title)}" loading="lazy" onerror="this.onerror=null;this.src='${defaultThumb}'" />
       <div class="video-body">
-        <div class="video-rank">#${rank} ${platformIcon} • ${country.flag} ${country.name}</div>
+        <div class="video-rank">#${rank} ${platformIcon} • ${escHtml(country.flag)} ${escHtml(country.name)}</div>
         <div class="video-title" title="${escHtml(v.title)}">${escHtml(v.title)}</div>
-        <div class="video-meta">📺 ${escHtml(v.channel)} &nbsp;·&nbsp; 👁️ ${v.views || 'Viral'}</div>
+        <div class="video-meta">📺 ${escHtml(v.channel)} &nbsp;·&nbsp; 👁️ ${escHtml(v.views || 'Viral')}</div>
       </div>
       <div class="video-footer">
         <button class="btn btn-primary btn-sm btn-full video-post-btn"
-          data-url="${v.url}"
-          data-videoid="${v.id}">
-          💬 Post Comments (${country.language})
+          data-url="${escHtml(v.url || '')}"
+          data-videoid="${escHtml(v.id || '')}">
+          💬 Post Comments (${escHtml(country.language)})
         </button>
       </div>
     </div>`;
@@ -736,16 +775,16 @@ async function loadAccounts() {
     }
 
     tbody.innerHTML = accounts.map(a => `
-      <tr data-user="${a.username}">
+      <tr data-user="${escHtml(a.username)}">
         <td><strong>${escHtml(a.username)}</strong></td>
         <td>${a.hasToken   ? '<span class="badge badge-green">✅ Valid</span>'   : '<span class="badge badge-red">❌ Missing</span>'}</td>
         <td>${a.hasRefresh ? '<span class="badge badge-green">✅ Valid</span>'   : '<span class="badge badge-red">❌ Missing</span>'}</td>
-        <td><strong>${a.commentsPosted}</strong></td>
-        <td>${a.lastUsed ? new Date(a.lastUsed).toLocaleString() : '<span class="text-muted">Never</span>'}</td>
+        <td><strong>${Number(a.commentsPosted) || 0}</strong></td>
+        <td>${a.lastUsed ? escHtml(new Date(a.lastUsed).toLocaleString()) : '<span class="text-muted">Never</span>'}</td>
         <td class="account-status">${accountStatusBadge(a.status)}</td>
         <td style="display:flex;gap:6px;flex-wrap:wrap;">
-          <button class="btn btn-ghost btn-sm" onclick="openRenameModal('${escHtml(a.username).replace(/'/g, "\\'")}')">✏️ Rename</button>
-          <button class="btn btn-danger btn-sm" onclick="deleteAccount('${escHtml(a.username).replace(/'/g, "\\'")}')">🗑️ Remove</button>
+          <button class="btn btn-ghost btn-sm" onclick="openRenameModal('${escJsStr(a.username)}')">✏️ Rename</button>
+          <button class="btn btn-danger btn-sm" onclick="deleteAccount('${escJsStr(a.username)}')">🗑️ Remove</button>
         </td>
       </tr>`).join('');
   } catch {
@@ -794,7 +833,7 @@ async function confirmRenameAccount() {
   if (!newName || newName === oldName) { closeModal('renameAccountModal'); return; }
 
   try {
-    const res  = await api(`/api/accounts/${oldName}`, 'PATCH', { newName });
+    const res  = await api(`/api/accounts/${encodeURIComponent(oldName)}`, 'PATCH', { newName });
     const data = await res.json();
     if (res.ok) {
       toast(`✏️ Renamed "${oldName}" to "${newName}"`, 'success');
@@ -1175,7 +1214,7 @@ async function testProxyConfig() {
     const data = await res.json();
     if (data.ok) {
       if (data.warning || data.tiktokOk === false) {
-        toast(`⚠️ ${data.message}`, 'warning');
+        toast(`⚠️ ${data.message}`, 'warn');
         if (resSpan) {
           resSpan.style.color = '#f59e0b';
           resSpan.textContent = `⚠️ IP: ${data.ip} (${data.country || 'OK'}) — TikTok blocked on this IP. Click "New Session IP" to get a clean IP.`;
@@ -1374,9 +1413,9 @@ function renderPlatformManagerRow(p) {
   if (p.id === 'tiktok') {
     if (p.cookieStatus && p.cookieStatus.hasCookies) {
       if (p.cookieStatus.expired) {
-        cookieBadge = `<span class="badge badge-red" style="font-size: 0.75rem;" title="${p.cookieStatus.reason || 'Expired'}">🔴 Cookies Expired</span>`;
+        cookieBadge = `<span class="badge badge-red" style="font-size: 0.75rem;" title="${escHtml(p.cookieStatus.reason || 'Expired')}">🔴 Cookies Expired</span>`;
       } else {
-        cookieBadge = `<span class="badge badge-green" style="font-size: 0.75rem;" title="Updated ${p.cookieStatus.ageHours}h ago">🟢 Cookies Active</span>`;
+        cookieBadge = `<span class="badge badge-green" style="font-size: 0.75rem;" title="Updated ${escHtml(String(p.cookieStatus.ageHours ?? 0))}h ago">🟢 Cookies Active</span>`;
       }
     } else if (p.accountCount === 0 && !p.configured) {
       cookieBadge = `<span class="badge badge-yellow" style="font-size: 0.75rem;">⚠️ No Cookies</span>`;
@@ -1391,8 +1430,8 @@ function renderPlatformManagerRow(p) {
         <span style="font-weight: 600; font-size: 0.85rem; color: var(--text-primary);">🍪 Facebook Session Cookies</span>
         ${p.cookieStatus && p.cookieStatus.hasCookies ? (
           p.cookieStatus.expired
-            ? `<span class="badge badge-red" style="font-size: 0.72rem;">⚠️ Expired (${p.cookieStatus.message || 'Session expired'})`
-            : `<span class="badge badge-green" style="font-size: 0.72rem;">✅ Active (${p.cookieStatus.cookieCount} cookies)`
+            ? `<span class="badge badge-red" style="font-size: 0.72rem;">⚠️ Expired (${escHtml(p.cookieStatus.message || 'Session expired')})</span>`
+            : `<span class="badge badge-green" style="font-size: 0.72rem;">✅ Active (${Number(p.cookieStatus.cookieCount) || 0} cookies)</span>`
         ) : `<span class="badge badge-yellow" style="font-size: 0.72rem;">No cookies uploaded</span>`}
       </div>
       <p style="font-size: 0.78rem; color: #94a3b8; margin: 0 0 10px 0;">
@@ -1416,8 +1455,8 @@ function renderPlatformManagerRow(p) {
         <span style="font-weight: 600; font-size: 0.85rem; color: var(--text-primary);">🍪 TikTok Session Cookies</span>
         ${p.cookieStatus && p.cookieStatus.hasCookies ? (
           p.cookieStatus.expired
-            ? `<span class="badge badge-red" style="font-size: 0.72rem;">⚠️ Expired (${p.cookieStatus.reason || `${p.cookieStatus.ageHours}h ago`})</span>`
-            : `<span class="badge badge-green" style="font-size: 0.72rem;">✅ Active (${p.cookieStatus.cookieCount} cookies, ${p.cookieStatus.ageHours}h ago)</span>`
+            ? `<span class="badge badge-red" style="font-size: 0.72rem;">⚠️ Expired (${escHtml(p.cookieStatus.reason || `${p.cookieStatus.ageHours}h ago`)})</span>`
+            : `<span class="badge badge-green" style="font-size: 0.72rem;">✅ Active (${Number(p.cookieStatus.cookieCount) || 0} cookies, ${escHtml(String(p.cookieStatus.ageHours ?? 0))}h ago)</span>`
         ) : `<span class="badge badge-yellow" style="font-size: 0.72rem;">No cookies uploaded</span>`}
       </div>
       <p style="font-size: 0.78rem; color: #94a3b8; margin: 0 0 10px 0;">
@@ -1504,7 +1543,7 @@ async function savePlatformCredentials(id) {
       resultEl.innerHTML  = `
         <div class="pm-result-ok">
           <span class="pm-result-icon">✅</span>
-          <span>${result.message}</span>
+          <span>${escHtml(result.message)}</span>
         </div>`;
       // Update badge in header
       const badge = document.querySelector(`#pm-row-${id} .badge`);
@@ -1517,13 +1556,13 @@ async function savePlatformCredentials(id) {
       resultEl.innerHTML  = `
         <div class="pm-result-err">
           <span class="pm-result-icon">❌</span>
-          <span>${result.message}</span>
+          <span>${escHtml(result.message)}</span>
         </div>`;
       toast(`❌ ${p.name}: ${result.message}`, 'error', 5000);
     }
   } catch (err) {
     saveBtn.textContent = '💾 Save & Test';
-    resultEl.innerHTML  = `<div class="pm-result-err"><span>❌ Network error: ${err.message}</span></div>`;
+    resultEl.innerHTML  = `<div class="pm-result-err"><span>❌ Network error: ${escHtml(err.message)}</span></div>`;
   }
 }
 
@@ -1552,17 +1591,6 @@ async function saveKeywords() {
       toast(kw.length > 0 ? '✅ Keywords saved!' : '✅ Keywords cleared (natural comments mode)', 'success');
       loadKeywordBadges();
     } else toast('Failed to save keywords', 'error');
-  } catch { toast('Network error', 'error'); }
-}
-
-async function saveConfig() {
-  const delay = parseInt(document.getElementById('postDelayInput').value);
-  if (isNaN(delay) || delay < 1000) { toast('Delay must be at least 1000ms', 'warn'); return; }
-
-  try {
-    const res = await api('/api/config', 'POST', { postDelay: delay });
-    if (res.ok) toast('✅ Config saved!', 'success');
-    else        toast('Failed to save config', 'error');
   } catch { toast('Network error', 'error'); }
 }
 
@@ -1628,11 +1656,19 @@ function updateClock() {
 
 // ─── Toast Notifications ────────────────────────────────────
 function toast(message, type = 'info', duration = 3500) {
+  if (type === 'ok') type = 'success';
+  if (type === 'warning') type = 'warn';
   const icons = { success: '✅', error: '❌', warn: '⚠️', info: 'ℹ️' };
   const container = document.getElementById('toastContainer');
+  if (!container) return;
   const el = document.createElement('div');
   el.className = `toast ${type}`;
-  el.innerHTML = `<span>${icons[type] || 'ℹ️'}</span><span>${message}</span>`;
+  const iconSpan = document.createElement('span');
+  iconSpan.textContent = icons[type] || 'ℹ️';
+  const msgSpan = document.createElement('span');
+  msgSpan.textContent = String(message ?? '');
+  el.appendChild(iconSpan);
+  el.appendChild(msgSpan);
   container.appendChild(el);
   setTimeout(() => {
     el.classList.add('removing');
@@ -1660,12 +1696,30 @@ function setText(id, text) {
 }
 
 function escHtml(str) {
-  if (!str) return '';
+  if (str === null || str === undefined) return '';
   return String(str)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function escJsStr(str) {
+  if (str === null || str === undefined) return '';
+  return escHtml(
+    String(str)
+      .replace(/\\/g, '\\\\')
+      .replace(/'/g, "\\'")
+      .replace(/\r/g, '\\r')
+      .replace(/\n/g, '\\n')
+  );
+}
+
+function safeUrl(url) {
+  if (!url) return '';
+  const trimmed = String(url).trim();
+  return /^https?:\/\//i.test(trimmed) ? trimmed : '';
 }
 
 function escapeHtml(str) {
@@ -1788,7 +1842,7 @@ async function loadTelegramGroups() {
       if (countBadge) countBadge.textContent = `${tgDiscoveredGroups.length} targets found`;
       toast(`✅ Found ${tgDiscoveredGroups.length} high-traffic targets`, 'success');
     } else {
-      if (tbody) tbody.innerHTML = `<tr><td colspan="7" class="empty-cell" style="color:var(--red);">❌ ${data.error || 'Failed to search groups'}</td></tr>`;
+      if (tbody) tbody.innerHTML = `<tr><td colspan="7" class="empty-cell" style="color:var(--red);">❌ ${escHtml(data.error || 'Failed to search groups')}</td></tr>`;
     }
   } catch (err) {
     if (tbody) tbody.innerHTML = `<tr><td colspan="7" class="empty-cell" style="color:var(--red);">❌ Network error</td></tr>`;
@@ -1842,18 +1896,21 @@ function renderTelegramGroupsTable(groups) {
       ? `<span class="badge" style="background:rgba(34,197,94,0.15);color:var(--green);">Allowed</span>`
       : `<span class="badge badge-yellow">Filtered</span>`;
 
-    const scoreBadge = `<span class="badge" style="background:${g.seoColor}20;color:${g.seoColor};border:1px solid ${g.seoColor}40;">${g.seoBadge}</span>`;
+    const safeColor = /^#[0-9a-fA-F]{3,8}$/.test(g.seoColor || '') ? g.seoColor : '#38bdf8';
+    const scoreBadge = `<span class="badge" style="background:${safeColor}20;color:${safeColor};border:1px solid ${safeColor}40;">${escHtml(g.seoBadge)}</span>`;
 
     const audience = g.extra || (g.memberCount ? `${Number(g.memberCount).toLocaleString()} members` : 'Public Group');
+    const avatarUrl = safeUrl(g.avatar);
+    const groupUrl = safeUrl(g.url) || `https://t.me/${encodeURIComponent(g.handle || '')}`;
 
     return `
       <tr>
         <td>
-          <input type="checkbox" class="tg-group-cb" data-handle="${g.handle}" ${isChecked ? 'checked' : ''} onchange="toggleTgGroupSelect('${g.handle}', this.checked)" />
+          <input type="checkbox" class="tg-group-cb" data-handle="${escHtml(g.handle)}" ${isChecked ? 'checked' : ''} onchange="toggleTgGroupSelect('${escJsStr(g.handle)}', this.checked)" />
         </td>
         <td>
           <div style="display:flex;align-items:center;gap:10px;">
-            ${g.avatar ? `<img src="${escHtml(g.avatar)}" style="width:34px;height:34px;border-radius:50%;object-fit:cover;" />` : `<div style="width:34px;height:34px;border-radius:50%;background:var(--cyan);display:flex;align-items:center;justify-content:center;font-size:16px;color:#fff;">✈️</div>`}
+            ${avatarUrl ? `<img src="${escHtml(avatarUrl)}" style="width:34px;height:34px;border-radius:50%;object-fit:cover;" />` : `<div style="width:34px;height:34px;border-radius:50%;background:var(--cyan);display:flex;align-items:center;justify-content:center;font-size:16px;color:#fff;">✈️</div>`}
             <div>
               <div style="font-weight:600;color:var(--text-primary);font-size:13.5px;">${escHtml(g.title)}</div>
               <div style="font-size:11.5px;color:var(--cyan);">@${escHtml(g.handle)}</div>
@@ -1869,10 +1926,10 @@ function renderTelegramGroupsTable(groups) {
         <td>${scoreBadge}</td>
         <td>
           <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
-            <a href="${escHtml(g.url)}" target="_blank" class="btn btn-ghost btn-sm" title="Open in Telegram">🔗 Open</a>
-            <button type="button" class="btn btn-secondary btn-sm" onclick="blastSingleTelegramGroup('${escHtml(g.handle)}')">💬 Blast</button>
-            <button type="button" class="btn btn-ghost btn-sm" onclick="editTgTarget('${escHtml(g.handle)}')" title="Edit Group">✏️</button>
-            <button type="button" class="btn btn-ghost btn-sm" onclick="deleteTgTarget('${escHtml(g.handle)}')" title="Delete Group" style="color:var(--red);">🗑️</button>
+            <a href="${escHtml(groupUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-sm" title="Open in Telegram">🔗 Open</a>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="blastSingleTelegramGroup('${escJsStr(g.handle)}')">💬 Blast</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="editTgTarget('${escJsStr(g.handle)}')" title="Edit Group">✏️</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="deleteTgTarget('${escJsStr(g.handle)}')" title="Delete Group" style="color:var(--red);">🗑️</button>
           </div>
         </td>
       </tr>
@@ -2046,7 +2103,7 @@ function renderCountriesTable() {
       <td><code>${escHtml(c.code)}</code></td>
       <td>${escHtml(c.language || 'English')}</td>
       <td>
-        <button type="button" class="btn btn-ghost btn-sm" onclick="deleteCountry('${escHtml(c.code)}')" style="color:var(--red);" title="Delete Country">🗑️</button>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="deleteCountry('${escJsStr(c.code)}')" style="color:var(--red);" title="Delete Country">🗑️</button>
       </td>
     </tr>
   `).join('');
@@ -2137,16 +2194,16 @@ async function saveTikTokCookies(explicitJson) {
     const data = await res.json();
     if (data.ok) {
       if (btnText) btnText.textContent = '📥 Save Cookies';
-      if (msgEl) msgEl.innerHTML = `<span style="color: #34d399;">✅ Saved ${data.status.cookieCount} cookies! Status: Active</span>`;
+      if (msgEl) msgEl.innerHTML = `<span style="color: #34d399;">✅ Saved ${Number(data.status.cookieCount) || 0} cookies! Status: Active</span>`;
       if (input) input.value = '';
-      toast(`TikTok cookies updated (${data.status.cookieCount} cookies)!`, 'ok');
+      toast(`TikTok cookies updated (${data.status.cookieCount} cookies)!`, 'success');
       await loadPlatforms();
     } else {
       throw new Error(data.error || 'Failed to save');
     }
   } catch (err) {
     if (btnText) btnText.textContent = '📥 Save Cookies';
-    if (msgEl) msgEl.innerHTML = `<span style="color: #f87171;">❌ ${err.message}</span>`;
+    if (msgEl) msgEl.innerHTML = `<span style="color: #f87171;">❌ ${escHtml(err.message)}</span>`;
     toast(err.message, 'error');
   }
 }
@@ -2203,7 +2260,7 @@ async function loadTikTokAccounts() {
           </span>
         </td>
         <td>
-          <button class="btn btn-ghost btn-sm btn-icon" onclick="deleteTikTokAccount('${a.id}')" title="Delete Account">🗑️</button>
+          <button class="btn btn-ghost btn-sm btn-icon" onclick="deleteTikTokAccount('${escJsStr(a.id)}')" title="Delete Account">🗑️</button>
         </td>
       </tr>
     `).join('');
@@ -2330,7 +2387,7 @@ async function loadFacebookAccounts() {
           </span>
         </td>
         <td>
-          <button class="btn btn-ghost btn-sm btn-icon" onclick="deleteFacebookAccount('${a.id}')" title="Delete Account">🗑️</button>
+          <button class="btn btn-ghost btn-sm btn-icon" onclick="deleteFacebookAccount('${escJsStr(a.id)}')" title="Delete Account">🗑️</button>
         </td>
       </tr>
     `).join('');
@@ -2438,9 +2495,9 @@ async function saveFacebookCookies(explicitJson) {
     const data = await res.json();
     if (data.ok) {
       if (btnText) btnText.textContent = '📥 Save Cookies';
-      if (msgEl) msgEl.innerHTML = `<span style="color: #34d399;">✅ Saved ${data.status.cookieCount} cookies! Status: Active</span>`;
+      if (msgEl) msgEl.innerHTML = `<span style="color: #34d399;">✅ Saved ${Number(data.status.cookieCount) || 0} cookies! Status: Active</span>`;
       if (input) input.value = '';
-      toast(`Facebook cookies updated (${data.status.cookieCount} cookies)!`, 'ok');
+      toast(`Facebook cookies updated (${data.status.cookieCount} cookies)!`, 'success');
       await loadPlatforms();
       loadFacebookAccounts();
     } else {
@@ -2448,7 +2505,7 @@ async function saveFacebookCookies(explicitJson) {
     }
   } catch (err) {
     if (btnText) btnText.textContent = '📥 Save Cookies';
-    if (msgEl) msgEl.innerHTML = `<span style="color: #f87171;">❌ ${err.message}</span>`;
+    if (msgEl) msgEl.innerHTML = `<span style="color: #f87171;">❌ ${escHtml(err.message)}</span>`;
     toast(err.message, 'error');
   }
 }
@@ -2493,20 +2550,20 @@ async function loadInstagramAccounts() {
     }
 
     tbody.innerHTML = accounts.map(a => `
-      <tr data-account-id="${a.id}">
+      <tr data-account-id="${escHtml(a.id)}">
         <td><strong>${escHtml(a.name)}</strong></td>
         <td><code>${a.username ? '@' + escHtml(a.username) : 'N/A'}</code></td>
-        <td>${a.cookieCount > 0 ? `<span class="badge badge-purple">${a.cookieCount} Cookies</span>` : (a.hasCredentials ? '<span class="badge badge-cyan">User/Pass</span>' : '<span class="badge badge-yellow">None</span>')}</td>
-        <td><strong>${a.postsCount || 0}</strong></td>
-        <td>${a.lastUsed ? timeAgo(a.lastUsed) : '<span class="text-muted">Never</span>'}</td>
+        <td>${a.cookieCount > 0 ? `<span class="badge badge-purple">${Number(a.cookieCount)} Cookies</span>` : (a.hasCredentials ? '<span class="badge badge-cyan">User/Pass</span>' : '<span class="badge badge-yellow">None</span>')}</td>
+        <td><strong>${Number(a.postsCount) || 0}</strong></td>
+        <td>${a.lastUsed ? escHtml(timeAgo(a.lastUsed)) : '<span class="text-muted">Never</span>'}</td>
         <td>${a.valid ? '<span class="badge badge-green">● Active</span>' : '<span class="badge badge-red">● Expired</span>'}</td>
         <td>
-          ${a.id !== 'env_default' ? `<button class="btn btn-danger btn-sm" onclick="deleteInstagramAccount('${a.id}')">🗑️ Remove</button>` : '<span class="badge badge-cyan">.env Default</span>'}
+          ${a.id !== 'env_default' ? `<button class="btn btn-danger btn-sm" onclick="deleteInstagramAccount('${escJsStr(a.id)}')">🗑️ Remove</button>` : '<span class="badge badge-cyan">.env Default</span>'}
         </td>
       </tr>
     `).join('');
   } catch (err) {
-    tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">Error loading Instagram accounts: ${err.message}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">Error loading Instagram accounts: ${escHtml(err.message)}</td></tr>`;
   }
 }
 
@@ -2621,20 +2678,20 @@ async function loadTwitterAccounts() {
     }
 
     tbody.innerHTML = accounts.map(a => `
-      <tr data-account-id="${a.id}">
+      <tr data-account-id="${escHtml(a.id)}">
         <td><strong>${escHtml(a.name)}</strong></td>
         <td><code>${a.username ? (a.username.startsWith('@') ? escHtml(a.username) : '@' + escHtml(a.username)) : 'API App'}</code></td>
         <td><code>${escHtml(a.apiKeyMasked || '••••')}</code></td>
-        <td><strong>${a.postsCount || 0}</strong></td>
-        <td>${a.lastUsed ? timeAgo(a.lastUsed) : '<span class="text-muted">Never</span>'}</td>
+        <td><strong>${Number(a.postsCount) || 0}</strong></td>
+        <td>${a.lastUsed ? escHtml(timeAgo(a.lastUsed)) : '<span class="text-muted">Never</span>'}</td>
         <td>${a.valid ? '<span class="badge badge-green">● Ready</span>' : '<span class="badge badge-red">● Inactive</span>'}</td>
         <td>
-          ${a.id !== 'env_default' ? `<button class="btn btn-danger btn-sm" onclick="deleteTwitterAccount('${a.id}')">🗑️ Remove</button>` : '<span class="badge badge-cyan">.env Default</span>'}
+          ${a.id !== 'env_default' ? `<button class="btn btn-danger btn-sm" onclick="deleteTwitterAccount('${escJsStr(a.id)}')">🗑️ Remove</button>` : '<span class="badge badge-cyan">.env Default</span>'}
         </td>
       </tr>
     `).join('');
   } catch (err) {
-    tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">Error loading Twitter / X accounts: ${err.message}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">Error loading Twitter / X accounts: ${escHtml(err.message)}</td></tr>`;
   }
 }
 
@@ -2723,20 +2780,20 @@ async function loadRedditAccounts() {
     }
 
     tbody.innerHTML = accounts.map(a => `
-      <tr data-account-id="${a.id}">
+      <tr data-account-id="${escHtml(a.id)}">
         <td><strong>${escHtml(a.name)}</strong></td>
         <td><code>${escHtml(a.username || 'N/A')}</code></td>
         <td><code>${escHtml(a.clientIdMasked || '••••')}</code></td>
-        <td><strong>${a.postsCount || 0}</strong></td>
-        <td>${a.lastUsed ? timeAgo(a.lastUsed) : '<span class="text-muted">Never</span>'}</td>
+        <td><strong>${Number(a.postsCount) || 0}</strong></td>
+        <td>${a.lastUsed ? escHtml(timeAgo(a.lastUsed)) : '<span class="text-muted">Never</span>'}</td>
         <td>${a.valid ? '<span class="badge badge-green">● Connected</span>' : '<span class="badge badge-red">● Inactive</span>'}</td>
         <td>
-          ${a.id !== 'env_default' ? `<button class="btn btn-danger btn-sm" onclick="deleteRedditAccount('${a.id}')">🗑️ Remove</button>` : '<span class="badge badge-cyan">.env Default</span>'}
+          ${a.id !== 'env_default' ? `<button class="btn btn-danger btn-sm" onclick="deleteRedditAccount('${escJsStr(a.id)}')">🗑️ Remove</button>` : '<span class="badge badge-cyan">.env Default</span>'}
         </td>
       </tr>
     `).join('');
   } catch (err) {
-    tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">Error loading Reddit accounts: ${err.message}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">Error loading Reddit accounts: ${escHtml(err.message)}</td></tr>`;
   }
 }
 
@@ -2803,8 +2860,10 @@ window.loadTikTokAccounts = loadTikTokAccounts;
 window.submitNewTikTokAccount = submitNewTikTokAccount;
 window.handleNewTikTokAccountFileUpload = handleNewTikTokAccountFileUpload;
 window.deleteTikTokAccount = deleteTikTokAccount;
+window.openModal = openModal;
 window.saveTikTokCookies = saveTikTokCookies;
-window.handleTikTokCookieFileUpload = handleTikTokCookieFileUpload;
+window.handleCookieFileUpload = handleCookieFileUpload;
+window.handleTikTokCookieFileUpload = handleCookieFileUpload;
 window.loadFacebookAccounts = loadFacebookAccounts;
 window.submitNewFacebookAccount = submitNewFacebookAccount;
 window.handleNewFacebookAccountFileUpload = handleNewFacebookAccountFileUpload;

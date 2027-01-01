@@ -184,14 +184,40 @@ function extractTweetId(url) {
   return match ? match[1] : null;
 }
 
+function extractSearchQuery(url) {
+  if (!url) return null;
+  try {
+    const u = new URL(String(url).trim());
+    if ((u.hostname.includes('twitter.com') || u.hostname.includes('x.com')) && u.pathname.startsWith('/search')) {
+      return u.searchParams.get('q');
+    }
+  } catch {}
+  return null;
+}
+
 async function postComment(tweetUrl, comment) {
   if (!isConfigured()) throw new Error('Twitter credentials not configured — add an account in the Accounts tab');
 
-  const tweetId = extractTweetId(tweetUrl);
-  if (!tweetId) throw new Error('Invalid Twitter/X URL — must contain /status/TWEETID');
-
   const activeAccount = getActiveAccount();
   const client = getClient(activeAccount);
+
+  let tweetId = extractTweetId(tweetUrl);
+  if (!tweetId) {
+    const searchQuery = extractSearchQuery(tweetUrl);
+    if (searchQuery) {
+      try {
+        const searchRes = await client.v2.search(`${searchQuery} -is:retweet`, { max_results: 10 });
+        const topTweet = searchRes?.tweets?.[0] || searchRes?.data?.data?.[0];
+        if (topTweet?.id) {
+          tweetId = topTweet.id;
+        }
+      } catch (searchErr) {
+        throw new Error(`Could not auto-resolve X trending search "${searchQuery}" (${searchErr.message}). Paste a direct tweet link containing /status/TWEETID.`);
+      }
+    }
+  }
+
+  if (!tweetId) throw new Error('Invalid Twitter/X URL — must contain /status/TWEETID');
 
   const { data } = await client.v2.reply(comment, tweetId);
   recordAccountPost(activeAccount?.id);

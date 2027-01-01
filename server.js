@@ -3,6 +3,7 @@
 // ============================================================
 const express = require('express');
 const http = require('http');
+const crypto = require('crypto');
 const { Server } = require('socket.io');
 const { google } = require('googleapis');
 const { OpenAI } = require('openai');
@@ -17,6 +18,12 @@ const RATE_LIMIT_WINDOW = 15 * 60 * 1000; // 15 minutes
 
 function checkRateLimit(ip) {
   const now = Date.now();
+  // Prune expired entries occasionally to bound memory usage
+  if (authAttempts.size > 500) {
+    for (const [k, v] of authAttempts.entries()) {
+      if (now > v.resetAt) authAttempts.delete(k);
+    }
+  }
   const entry = authAttempts.get(ip);
   if (!entry || now > entry.resetAt) {
     authAttempts.set(ip, { count: 1, resetAt: now + RATE_LIMIT_WINDOW });
@@ -54,27 +61,110 @@ const fs = require('fs');
 const path = require('path');
 require('dotenv').config();
 
-// ─── App Setup ────────────────────────────────────────────────
+// ─── App Setup & Auth Helpers ─────────────────────────────────
 const app = express();
-const server = http.createServer(app);
-const io = new Server(server, {
-  // Socket.io authentication middleware
-  allowRequest: (req, callback) => {
-    const token = req.headers['x-admin-token'] || new URL(req.url, 'http://localhost').searchParams.get('token');
-    if (!token) return callback(null, false);
-    try {
-      const decoded = Buffer.from(token, 'base64').toString('utf-8');
-      callback(null, decoded === (process.env.ADMIN_PASSWORD || 'admin123'));
-    } catch {
-      callback(null, false);
-    }
-  },
-});
+app.set('trust proxy', 1); // Respect X-Forwarded-For behind Nginx / reverse proxy
+
 const PORT = process.env.ADMIN_PORT || 4000;
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'admin123';
+const SECRET_MASK = '••••••••••••••••';
+const isMaskedSecret = (val) => typeof val === 'string' && val.trim() === SECRET_MASK;
 
-app.use(cors());
-app.use(express.json());
+function getAdminAuthToken() {
+  const currentPassword = process.env.ADMIN_PASSWORD || ADMIN_PASSWORD;
+  return crypto
+    .createHmac('sha256', 'nexusflow-admin-auth-v1')
+    .update(String(currentPassword))
+    .digest('hex');
+}
+
+function isValidAdminToken(token) {
+  if (!token || typeof token !== 'string') return false;
+  const expected = getAdminAuthToken();
+  if (token.length !== expected.length) return false;
+  try {
+    return crypto.timingSafeEqual(Buffer.from(token, 'utf8'), Buffer.from(expected, 'utf8'));
+  } catch {
+    return false;
+  }
+}
+
+function parseCookies(cookieHeader) {
+  const out = {};
+  if (!cookieHeader || typeof cookieHeader !== 'string') return out;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    try { out[k] = decodeURIComponent(v); } catch { out[k] = v; }
+  }
+  return out;
+}
+
+function setAdminSessionCookie(req, res, token) {
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  const parts = [
+    `admin_session=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${7 * 24 * 60 * 60}`,
+  ];
+  if (isHttps) parts.push('Secure');
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearAdminSessionCookie(res) {
+  res.setHeader('Set-Cookie', 'admin_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');
+}
+
+const server = http.createServer(app);
+const io = new Server(server);
+
+// Socket.io authentication middleware (supports handshake auth, header, cookie, or legacy query)
+io.use((socket, next) => {
+  const cookies = parseCookies(socket.handshake.headers?.cookie);
+  const token =
+    socket.handshake.auth?.token ||
+    socket.handshake.headers?.['x-admin-token'] ||
+    cookies.admin_session ||
+    socket.handshake.query?.token;
+  if (isValidAdminToken(token)) return next();
+  return next(new Error('Unauthorized'));
+});
+
+app.use(cors((req, callback) => {
+  const origin = req.header('Origin');
+  if (!origin) return callback(null, { origin: false });
+  const allowedList = process.env.CORS_ORIGIN
+    ? process.env.CORS_ORIGIN.split(',').map(s => s.trim()).filter(Boolean)
+    : [];
+  if (allowedList.includes('*') || allowedList.includes(origin)) {
+    return callback(null, { origin: true, credentials: true });
+  }
+  try {
+    const originHost = new URL(origin).host;
+    if (originHost && originHost === req.header('Host')) {
+      return callback(null, { origin: true, credentials: true });
+    }
+  } catch {}
+  return callback(null, { origin: false });
+}));
+app.use(express.json({ limit: '2mb' }));
+
+// Gate runtime proof & debug screenshots in public/ behind admin authentication
+app.use((req, res, next) => {
+  if (/^\/(tiktok|facebook|instagram)_[^/]*\.png$/i.test(req.path)) {
+    const cookies = parseCookies(req.headers.cookie);
+    const token = req.headers['x-admin-token'] || cookies.admin_session;
+    if (!isValidAdminToken(token)) {
+      return res.status(401).json({ error: 'Authentication required to view runtime screenshots' });
+    }
+  }
+  next();
+});
+
 app.use(express.static(path.join(__dirname, 'public')));
 
 // ─── Countries Persistence ──────────────────────────────────
@@ -182,15 +272,17 @@ function updateEnvFile(updates, singleVal) {
   let content = fs.existsSync(envPath) ? fs.readFileSync(envPath, 'utf8') : '';
 
   for (const [key, value] of Object.entries(updates)) {
-    if (value === undefined || value === null) continue; 
+    if (value === undefined || value === null) continue;
+    if (!/^[A-Z0-9_]+$/.test(key)) continue;
+    const cleanVal = String(value).replace(/[\r\n]+/g, '');
     const regex = new RegExp(`^${key}=.*`, 'gm');
-    const line  = `${key}=${value}`;
+    const line  = `${key}=${cleanVal}`;
     if (regex.test(content)) {
       content = content.replace(regex, () => line);
     } else {
-      content += (content.endsWith('\n') || content === '' ? '' : '\n') + `${key}=${value}\n`;
+      content += (content.endsWith('\n') || content === '' ? '' : '\n') + `${key}=${cleanVal}\n`;
     }
-    process.env[key] = String(value);
+    process.env[key] = cleanVal;
   }
   fs.writeFileSync(envPath, content, 'utf8');
 }
@@ -244,7 +336,7 @@ const stats = {
 // ─── Proxy ───────────────────────────────────────────────────
 function generateProxy() {
   if (!PROXYLAB_ENABLED || !PROXYLAB_USERNAME || !PROXYLAB_PASSWORD) return null;
-  return `http://${PROXYLAB_USERNAME}:${PROXYLAB_PASSWORD}@${PROXYLAB_HOST}:${PROXYLAB_PORT}`;
+  return `http://${encodeURIComponent(PROXYLAB_USERNAME)}:${encodeURIComponent(PROXYLAB_PASSWORD)}@${PROXYLAB_HOST}:${PROXYLAB_PORT}`;
 }
 
 // ─── Load Accounts ───────────────────────────────────────────
@@ -724,34 +816,44 @@ async function getTrendingVideos(regionCode = 'ID', maxResults = 20) {
 
 // ─── Auth Middleware ──────────────────────────────────────────
 function requireAuth(req, res, next) {
-  const token = req.headers['x-admin-token'];
+  const headerToken = req.headers['x-admin-token'];
+  const cookies = parseCookies(req.headers.cookie);
+  const token = headerToken || cookies.admin_session;
   if (!token) return res.status(401).json({ error: 'No token provided' });
-  try {
-    const decoded = Buffer.from(token, 'base64').toString('utf-8');
-    if (decoded !== ADMIN_PASSWORD) throw new Error();
-    next();
-  } catch {
-    res.status(401).json({ error: 'Unauthorized' });
+  if (!isValidAdminToken(token)) {
+    return res.status(401).json({ error: 'Unauthorized' });
   }
+  // Keep HttpOnly session cookie synced so authenticated browser tabs can view static proof screenshots
+  if (headerToken && cookies.admin_session !== headerToken) {
+    setAdminSessionCookie(req, res, headerToken);
+  }
+  next();
 }
 
 // ─── API Routes ───────────────────────────────────────────────
 
 // Auth (rate-limited)
 app.post('/api/auth', (req, res) => {
-  const ip = req.ip || req.connection.remoteAddress || 'unknown';
+  const ip = req.ip || req.socket?.remoteAddress || 'unknown';
   if (!checkRateLimit(ip)) {
     botWarn(`🚫 Rate limit hit on /api/auth from ${ip}`);
     return res.status(429).json({ success: false, message: 'Too many login attempts. Try again in 15 minutes.' });
   }
-  const { password } = req.body;
-  if (password === ADMIN_PASSWORD) {
+  const { password } = req.body || {};
+  const expectedPassword = process.env.ADMIN_PASSWORD || ADMIN_PASSWORD;
+  if (typeof password === 'string' && password === expectedPassword) {
     clearRateLimit(ip); // Reset on successful login
-    const token = Buffer.from(ADMIN_PASSWORD).toString('base64');
+    const token = getAdminAuthToken();
+    setAdminSessionCookie(req, res, token);
     res.json({ success: true, token });
   } else {
     res.status(401).json({ success: false, message: 'Invalid password' });
   }
+});
+
+app.post('/api/logout', (req, res) => {
+  clearAdminSessionCookie(res);
+  res.json({ success: true });
 });
 
 // Countries — GET, ADD/UPDATE, DELETE
@@ -827,7 +929,7 @@ app.get('/api/status', requireAuth, (req, res) => {
   });
 });
 
-// Config — GET current settings
+// Config — GET current settings (sensitive secrets are masked)
 app.get('/api/config', requireAuth, (req, res) => {
   res.json({
     postDelay:             postDelay,
@@ -835,16 +937,16 @@ app.get('/api/config', requireAuth, (req, res) => {
     proxyHost:             process.env.PROXYLAB_HOST          || '',
     proxyPort:             process.env.PROXYLAB_PORT          || '',
     proxyUsername:         process.env.PROXYLAB_USERNAME      || '',
-    proxyPassword:         process.env.PROXYLAB_PASSWORD      || '',
+    proxyPassword:         process.env.PROXYLAB_PASSWORD      ? SECRET_MASK : '',
     telegramNotifyEnabled: process.env.TELEGRAM_NOTIFY_ENABLED === 'true',
-    telegramBotToken:      process.env.TELEGRAM_BOT_TOKEN     || '',
+    telegramBotToken:      process.env.TELEGRAM_BOT_TOKEN     ? SECRET_MASK : '',
     telegramGroupId:       process.env.TELEGRAM_GROUP_ID      || '',
-    openaiApiKey:          process.env.OPENAI_API_KEY         || '',
+    openaiApiKey:          process.env.OPENAI_API_KEY         ? SECRET_MASK : '',
     // Google & YouTube API
     googleClientId:        process.env.GOOGLE_CLIENT_ID       || '',
-    googleClientSecret:    process.env.GOOGLE_CLIENT_SECRET   || '',
+    googleClientSecret:    process.env.GOOGLE_CLIENT_SECRET   ? SECRET_MASK : '',
     googleRedirectUri:     process.env.GOOGLE_REDIRECT_URI    || '',
-    youtubeApiKey:         process.env.YOUTUBE_API_KEY        || '',
+    youtubeApiKey:         process.env.YOUTUBE_API_KEY        ? SECRET_MASK : '',
     // Anti-ban settings
     safeModeEnabled:        safeModeEnabled,
     postDelayMin:           postDelayMin,
@@ -866,6 +968,8 @@ app.post('/api/config', requireAuth, async (req, res) => {
           openaiApiKey: oaiKey,
           googleClientId: gCId, googleClientSecret: gCSecret, googleRedirectUri: gRedir, youtubeApiKey: ytKey } = req.body;
 
+  let shouldReloadYoutubeUsers = false;
+
   if (pd    !== undefined) { postDelay = Number(pd) || 60000; updateEnvFile('POST_DELAY', String(postDelay)); }
   if (pdMin !== undefined) { postDelayMin = Number(pdMin) || 60000;  updateEnvFile('POST_DELAY_MIN',  String(postDelayMin)); }
   if (pdMax !== undefined) { postDelayMax = Number(pdMax) || 120000; updateEnvFile('POST_DELAY_MAX',  String(postDelayMax)); }
@@ -874,7 +978,7 @@ app.post('/api/config', requireAuth, async (req, res) => {
   if (kmr   !== undefined) { keywordMixRatio  = Number(kmr) || 80;   updateEnvFile('KEYWORD_MIX_RATIO',       String(keywordMixRatio)); }
   if (sm    !== undefined) { safeModeEnabled  = !!sm;               updateEnvFile('SAFE_MODE_ENABLED',       safeModeEnabled ? 'true' : 'false'); }
 
-  if (oaiKey !== undefined) {
+  if (oaiKey !== undefined && !isMaskedSecret(oaiKey)) {
     const trimmedKey = String(oaiKey).trim();
     openaiApiKey = trimmedKey;
     updateEnvFile('OPENAI_API_KEY', trimmedKey);
@@ -891,18 +995,21 @@ app.post('/api/config', requireAuth, async (req, res) => {
     const v = String(gCId).trim();
     CLIENT_ID = v;
     updateEnvFile('GOOGLE_CLIENT_ID', v);
+    shouldReloadYoutubeUsers = true;
   }
-  if (gCSecret !== undefined) {
+  if (gCSecret !== undefined && !isMaskedSecret(gCSecret)) {
     const v = String(gCSecret).trim();
     CLIENT_SECRET = v;
     updateEnvFile('GOOGLE_CLIENT_SECRET', v);
+    shouldReloadYoutubeUsers = true;
   }
   if (gRedir !== undefined) {
     const v = String(gRedir).trim();
     REDIRECT_URI = v;
     updateEnvFile('GOOGLE_REDIRECT_URI', v);
+    shouldReloadYoutubeUsers = true;
   }
-  if (ytKey !== undefined) {
+  if (ytKey !== undefined && !isMaskedSecret(ytKey)) {
     const v = String(ytKey).trim();
     YOUTUBE_API_KEY = v;
     updateEnvFile('YOUTUBE_API_KEY', v);
@@ -913,16 +1020,19 @@ app.post('/api/config', requireAuth, async (req, res) => {
     updateEnvFile('PROXYLAB_ENABLED', val);
     process.env.PROXYLAB_ENABLED = val;
     PROXYLAB_ENABLED = (val === 'true');
+    shouldReloadYoutubeUsers = true;
   }
   if (proxyHost     !== undefined) {
     updateEnvFile('PROXYLAB_HOST', proxyHost);
     process.env.PROXYLAB_HOST = proxyHost;
     PROXYLAB_HOST = proxyHost;
+    shouldReloadYoutubeUsers = true;
   }
   if (proxyPort     !== undefined) {
     updateEnvFile('PROXYLAB_PORT', String(proxyPort));
     process.env.PROXYLAB_PORT = String(proxyPort);
     PROXYLAB_PORT = String(proxyPort);
+    shouldReloadYoutubeUsers = true;
   }
   if (proxyUsername !== undefined) {
     let cleanUname = proxyUsername.trim();
@@ -932,18 +1042,23 @@ app.post('/api/config', requireAuth, async (req, res) => {
     updateEnvFile('PROXYLAB_USERNAME', cleanUname);
     process.env.PROXYLAB_USERNAME = cleanUname;
     PROXYLAB_USERNAME = cleanUname;
+    shouldReloadYoutubeUsers = true;
   }
-  if (proxyPassword !== undefined) {
+  if (proxyPassword !== undefined && !isMaskedSecret(proxyPassword)) {
     updateEnvFile('PROXYLAB_PASSWORD', proxyPassword);
     process.env.PROXYLAB_PASSWORD = proxyPassword;
     PROXYLAB_PASSWORD = proxyPassword;
+    shouldReloadYoutubeUsers = true;
+  }
+  if (shouldReloadYoutubeUsers) {
+    users = loadUsers();
   }
   try {
     const { closeBrowser } = require('./platforms/browser');
     await closeBrowser();
   } catch {}
   if (telegramNotifyEnabled !== undefined)  updateEnvFile('TELEGRAM_NOTIFY_ENABLED',  telegramNotifyEnabled ? 'true' : 'false');
-  if (telegramBotToken !== undefined)       updateEnvFile('TELEGRAM_BOT_TOKEN',       telegramBotToken);
+  if (telegramBotToken !== undefined && !isMaskedSecret(telegramBotToken)) updateEnvFile('TELEGRAM_BOT_TOKEN', telegramBotToken);
   if (telegramGroupId  !== undefined)       updateEnvFile('TELEGRAM_GROUP_ID',        telegramGroupId);
 
   botOk('⚙️ Config updated via admin panel');
@@ -955,7 +1070,9 @@ app.post('/api/proxy/test', requireAuth, async (req, res) => {
   const host     = req.body.host     || process.env.PROXYLAB_HOST;
   const port     = req.body.port     || process.env.PROXYLAB_PORT;
   const username = req.body.username || process.env.PROXYLAB_USERNAME;
-  const password = req.body.password || process.env.PROXYLAB_PASSWORD;
+  const password = (req.body.password && !isMaskedSecret(req.body.password))
+    ? req.body.password
+    : process.env.PROXYLAB_PASSWORD;
 
   if (!host || !port) {
     return res.status(400).json({ ok: false, message: 'Host and port are required to test proxy' });
@@ -1045,7 +1162,8 @@ app.post('/api/proxy/test', requireAuth, async (req, res) => {
 // Google / YouTube — test credentials
 app.post('/api/google/test', requireAuth, async (req, res) => {
   const { apiKey: customKey, clientId: customClientId } = req.body || {};
-  const testApiKey = (customKey !== undefined ? String(customKey).trim() : (process.env.YOUTUBE_API_KEY || ''));
+  const rawKey = customKey !== undefined ? String(customKey).trim() : '';
+  const testApiKey = (rawKey && !isMaskedSecret(rawKey)) ? rawKey : (process.env.YOUTUBE_API_KEY || '');
   const testClientId = (customClientId !== undefined ? String(customClientId).trim() : (process.env.GOOGLE_CLIENT_ID || ''));
 
   let apiKeyStatus = null;
@@ -1082,7 +1200,8 @@ app.post('/api/google/test', requireAuth, async (req, res) => {
 
 // OpenAI — test API key
 app.post('/api/openai/test', requireAuth, async (req, res) => {
-  const testKey = (req.body && req.body.openaiApiKey ? String(req.body.openaiApiKey).trim() : process.env.OPENAI_API_KEY);
+  const rawKey = req.body && req.body.openaiApiKey ? String(req.body.openaiApiKey).trim() : '';
+  const testKey = (rawKey && !isMaskedSecret(rawKey)) ? rawKey : process.env.OPENAI_API_KEY;
   if (!testKey) return res.status(400).json({ ok: false, message: 'OpenAI API key is empty' });
   try {
     const testClient = new OpenAI({ apiKey: testKey });
