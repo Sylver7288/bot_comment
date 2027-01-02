@@ -5,7 +5,70 @@ require('dotenv').config();
 const fs = require('fs');
 const path = require('path');
 const axios = require('axios');
+const { HttpsProxyAgent } = require('https-proxy-agent');
 const { getBrowser, newPageWithProxy, launchDirectBrowser, closeBrowser, rotateProxySession, isPuppeteerAvailable, getDefaultUserAgent } = require('./browser');
+
+let deadProxyCache = { key: '', until: 0 };
+
+async function preflightCheckProxyForTrending() {
+  if (process.env.PROXYLAB_ENABLED !== 'true' || !process.env.PROXYLAB_HOST) {
+    return { useProxy: false };
+  }
+  const host = process.env.PROXYLAB_HOST;
+  const port = process.env.PROXYLAB_PORT || '8080';
+  const pass = process.env.PROXYLAB_PASSWORD || '';
+  const baseKey = `${host}:${port}:${pass}`;
+
+  if (deadProxyCache.key === baseKey && Date.now() < deadProxyCache.until) {
+    console.warn(`⚡ Skipping temporarily unreachable proxy (${host}:${port}) for trending discovery (cached cooldown)`);
+    return { useProxy: false, fallbackDirect: true };
+  }
+
+  const probeOnce = async () => {
+    const user = (process.env.PROXYLAB_USERNAME || '').trim();
+    const proxyUrl = user && pass
+      ? `http://${encodeURIComponent(user)}:${encodeURIComponent(pass)}@${host}:${port}`
+      : `http://${host}:${port}`;
+    const agent = new HttpsProxyAgent(proxyUrl, { timeout: 3000 });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
+    try {
+      const res = await Promise.race([
+        axios.get('https://www.facebook.com/robots.txt', {
+          httpsAgent: agent,
+          proxy: false,
+          timeout: 3000,
+          signal: controller.signal,
+          validateStatus: (s) => s < 500 && s !== 407,
+          headers: { 'User-Agent': getDefaultUserAgent() },
+        }),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Proxy CONNECT timeout (3s)')), 3100)),
+      ]);
+      return res && res.status < 500;
+    } finally {
+      clearTimeout(timer);
+      try { agent.destroy(); } catch {}
+    }
+  };
+
+  try {
+    if (await probeOnce()) return { useProxy: true };
+  } catch (e1) {
+    const rotated = rotateProxySession();
+    if (rotated) {
+      console.warn(`🔄 Proxy preflight failed (${e1.message}) — rotated to "${rotated}" and re-probing (4.5s max)...`);
+      await closeBrowser().catch(() => {});
+      try {
+        if (await probeOnce()) return { useProxy: true };
+      } catch (e2) {
+        console.warn(`⚠️ Proxy (${host}:${port}) still unreachable after rotation (${e2.message}). Switching trending scrape to direct mode.`);
+      }
+    }
+  }
+
+  deadProxyCache = { key: baseKey, until: Date.now() + 3 * 60 * 1000 };
+  return { useProxy: false, fallbackDirect: true };
+}
 
 const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -878,13 +941,12 @@ const FACEBOOK_REGION_DISCOVERY = {
       'indian comedy street food viral reels',
     ],
     publicFeeds: [
+      'https://www.facebook.com/ndtv/videos/',
       'https://www.facebook.com/aajtak/videos/',
       'https://www.facebook.com/IndiaToday/videos/',
-      'https://www.facebook.com/CricTracker/videos/',
-      'https://www.facebook.com/ndtv/videos/',
       'https://www.facebook.com/tseriesmusic/videos/',
       'https://www.facebook.com/zeemusiccompany/videos/',
-      'https://www.facebook.com/ColorsTV/videos/',
+      'https://www.facebook.com/CricTracker/videos/',
       'https://www.facebook.com/watch/?locale=hi_IN',
     ],
   },
@@ -899,13 +961,13 @@ const FACEBOOK_REGION_DISCOVERY = {
       'desi comedy viral reels india',
     ],
     publicFeeds: [
-      'https://www.facebook.com/IndiaToday/videos/',
-      'https://www.facebook.com/CricTracker/videos/',
       'https://www.facebook.com/ndtv/videos/',
+      'https://www.facebook.com/IndiaToday/videos/',
       'https://www.facebook.com/aajtak/videos/',
       'https://www.facebook.com/tseriesmusic/videos/',
-      'https://www.facebook.com/SonyLIV/videos/',
-      'https://www.facebook.com/watch/?locale=en_IN',
+      'https://www.facebook.com/zeemusiccompany/videos/',
+      'https://www.facebook.com/CricTracker/videos/',
+      'https://www.facebook.com/watch/?locale=hi_IN',
     ],
   },
   ID: {
@@ -1016,34 +1078,43 @@ async function getTrending(regionCode = 'US', maxResults = 20) {
 
   const regionPopularBadge = `🔥 Popular in ${regionCfg.label}`;
 
-  // 1. Try Live Puppeteer Scraping if available
+  // 1. Try Live Puppeteer Scraping if available (strictly bounded under 33s to stay well below Nginx 60s HTTP 504 gateway timeout)
+  const startedAt = Date.now();
+  const HARD_DEADLINE_MS = 32000;
+
   if (isPuppeteerAvailable()) {
     let browser = null;
     let page = null;
+    let directBrowserRef = null;
     try {
-      browser = await getBrowser();
-      page = await newPageWithProxy(browser);
+      const proxyCheck = await preflightCheckProxyForTrending();
+      const usingDirectFallback = Boolean(proxyCheck.fallbackDirect);
+
+      if (usingDirectFallback) {
+        const direct = await launchDirectBrowser();
+        directBrowserRef = direct.directBrowser;
+        page = direct.page;
+      } else {
+        browser = await getBrowser();
+        page = await newPageWithProxy(browser);
+      }
+
       await page.setViewport({ width: 1440, height: 900 }).catch(() => {});
       await page.setUserAgent(getDefaultUserAgent());
 
-      // Authenticate using the active rotated Facebook account (not just legacy single file)
+      // Authenticate using active rotated Facebook account only when NOT on an unproxied fallback
       const account = getNextAccount();
       const cookiesToUse = account ? account.cookies : loadSavedCookies();
-      const hasSessionCookies = Array.isArray(cookiesToUse) && cookiesToUse.some(c => c.name === 'c_user' || c.name === 'xs');
+      const hasSessionCookies = !usingDirectFallback && Array.isArray(cookiesToUse) && cookiesToUse.some(c => c.name === 'c_user' || c.name === 'xs');
       if (hasSessionCookies) {
         await ensureLogin(page, cookiesToUse, account ? account.name : 'Facebook Account').catch(() => {});
       }
 
       // Apply target region's Accept-Language AFTER ensureLogin so Facebook prioritizes regional content
-      // even when the residential proxy / server IP is in US, SG, or Europe.
       await page.setExtraHTTPHeaders({
         'Accept-Language': regionCfg.acceptLang,
       }).catch(() => {});
 
-      // Build candidate URLs:
-      // - When logged in with Facebook cookies, query Watch Search first for broad regional discovery.
-      // - Also include public regional Facebook video hubs (accessible even without cookies!) so live
-      //   Indian/regional videos are always returned instead of hitting a dead /login redirect.
       const queries = regionCfg.queries || ['viral video'];
       const startIdx = Math.floor(Math.random() * queries.length);
       const q1 = queries[startIdx];
@@ -1066,103 +1137,73 @@ async function getTrending(regionCode = 'US', maxResults = 20) {
       const collected = [];
       const seenVideoIds = new Set();
       const seenTitles = new Set();
+      let consecutiveLoginRedirects = 0;
+      let capturedDebugShot = false;
 
-      let proxyRotatedOnce = false;
-      let usingDirectFallback = false;
-      let directBrowserRef = null;
+      for (let idx = 0; idx < candidateUrls.length; idx++) {
+        if (collected.length >= max) break;
+        const remainingMs = HARD_DEADLINE_MS - (Date.now() - startedAt);
+        if (remainingMs < 3500) {
+          console.log(`⏱️ Reached time budget with ${collected.length} live videos — returning promptly before Nginx timeout.`);
+          break;
+        }
 
-      try {
-        for (let idx = 0; idx < candidateUrls.length; idx++) {
-          const targetUrl = candidateUrls[idx];
-          if (collected.length >= max) break;
+        const targetUrl = candidateUrls[idx];
+        console.log(`🌐 Scraping Facebook [${rawCode}] videos from: ${targetUrl}`);
+        let gotoErrMsg = '';
+        await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: Math.min(8500, remainingMs) }).catch((e) => {
+          gotoErrMsg = e.message || '';
+        });
 
-          console.log(`🌐 Scraping Facebook [${rawCode}] videos from: ${targetUrl}`);
-          let gotoErrMsg = '';
-          await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch((e) => {
-            gotoErrMsg = e.message || '';
-          });
+        const isConnFailure =
+          page.url().startsWith('chrome-error://') ||
+          page.url() === 'about:blank' ||
+          /ERR_PROXY|ERR_TUNNEL|ERR_NAME_NOT_RESOLVED|ERR_CONNECTION|ERR_EMPTY_RESPONSE|ERR_SOCKS|Navigation timeout/i.test(gotoErrMsg);
 
-          const isConnFailure =
-            page.url().startsWith('chrome-error://') ||
-            page.url() === 'about:blank' ||
-            /ERR_PROXY|ERR_TUNNEL|ERR_NAME_NOT_RESOLVED|ERR_CONNECTION|ERR_EMPTY_RESPONSE|ERR_SOCKS/i.test(gotoErrMsg);
-
-          if (isConnFailure) {
-            // Stage 2: If residential proxy session expired (e.g. LumiProxy 120-min sticky session), auto-rotate once
-            if (process.env.PROXYLAB_ENABLED === 'true' && !usingDirectFallback && !proxyRotatedOnce) {
-              proxyRotatedOnce = true;
-              const newSession = rotateProxySession();
-              if (newSession) {
-                console.warn(`🔄 Proxy session failed (${gotoErrMsg || 'chrome-error'}) — auto-rotated to "${newSession}" and retrying...`);
-                await page.close().catch(() => {});
-                await closeBrowser();
-                browser = await getBrowser();
-                page = await newPageWithProxy(browser);
-                await page.setViewport({ width: 1440, height: 900 }).catch(() => {});
-                await page.setUserAgent(getDefaultUserAgent());
-                if (hasSessionCookies) {
-                  await ensureLogin(page, cookiesToUse, account ? account.name : 'Facebook Account').catch(() => {});
-                }
-                await page.setExtraHTTPHeaders({ 'Accept-Language': regionCfg.acceptLang }).catch(() => {});
-                idx--; // retry same targetUrl with fresh proxy session
-                continue;
-              }
-            }
-
-            // Stage 3: If proxy is still unreachable (e.g. LumiProxy quota exhausted / proxy down),
-            // switch to a clean read-only direct guest browser (no user cookies exposed!) for public feeds.
-            if (process.env.PROXYLAB_ENABLED === 'true' && !usingDirectFallback) {
-              usingDirectFallback = true;
-              console.warn(`⚠️ Proxy (${process.env.PROXYLAB_HOST}:${process.env.PROXYLAB_PORT}) unreachable even after session rotation (${gotoErrMsg || 'chrome-error'}). Falling back to direct public regional video feeds...`);
-              await page.close().catch(() => {});
-              page = null;
-              const direct = await launchDirectBrowser();
-              directBrowserRef = direct.directBrowser;
-              page = direct.page;
-              await page.setViewport({ width: 1440, height: 900 }).catch(() => {});
-              await page.setUserAgent(getDefaultUserAgent());
-              await page.setExtraHTTPHeaders({ 'Accept-Language': regionCfg.acceptLang }).catch(() => {});
-              // Filter remaining URLs to public feeds only (watch/search requires cookies)
-              while (idx < candidateUrls.length && candidateUrls[idx].includes('/watch/search/')) {
-                idx++;
-              }
-              idx--;
-              continue;
-            }
-
+        if (isConnFailure) {
+          console.warn(`⚠️ Skipping unreachable feed ${targetUrl} (${gotoErrMsg || 'connection error'})`);
+          if (idx === 0 && !usingDirectFallback && process.env.PROXYLAB_ENABLED !== 'true') {
             throw new Error(`Network unreachable while loading Facebook (${gotoErrMsg || 'chrome-error'})`);
           }
+          continue;
+        }
 
         await page.waitForFunction(() => {
           return document.querySelectorAll('a[href*="/watch"], a[href*="/reel"], a[href*="/videos/"]').length > 1;
-        }, { timeout: 10000 }).catch(() => {});
+        }, { timeout: 4000 }).catch(() => {});
 
-        await delay(1800);
+        await delay(700);
         await dismissOverlays(page);
-        await delay(600);
 
-        // If this specific URL redirected to /login or /checkpoint, skip to the next public feed URL
+        // Check if redirected to /login or /checkpoint
         const isHardLoginRedirect = await page.evaluate(() => {
           const u = window.location.href;
           return u.includes('/login') || u.includes('/checkpoint');
         }).catch(() => false);
 
         if (isHardLoginRedirect) {
-          console.warn(`⚠️ Facebook redirected ${targetUrl} to login — trying next regional video source...`);
+          consecutiveLoginRedirects++;
+          console.warn(`⚠️ Facebook redirected ${targetUrl} to login (${consecutiveLoginRedirects}/2)...`);
+          if (consecutiveLoginRedirects >= 2) {
+            console.warn('⚠️ Meta blocked direct datacenter IP on public pages — returning curated regional feeds before timeout.');
+            break;
+          }
           continue;
         }
+        consecutiveLoginRedirects = 0;
 
-        // Scroll to trigger lazy loading of distinct video cards
-        for (let s = 0; s < 3; s++) {
-          await page.evaluate(() => window.scrollBy(0, 1400)).catch(() => {});
-          await delay(900);
+        // Fast 2-step scroll to trigger lazy loading within time budget
+        for (let s = 0; s < 2; s++) {
+          if (Date.now() - startedAt > HARD_DEADLINE_MS) break;
+          await page.evaluate(() => window.scrollBy(0, 1800)).catch(() => {});
+          await delay(550);
           await dismissOverlays(page);
         }
 
-        // Save debug screenshot of the live regional Facebook feed
-        try {
-          await page.screenshot({ path: path.join(__dirname, '..', 'public', 'facebook_trending_debug.png') });
-        } catch {}
+        if (!capturedDebugShot) {
+          capturedDebugShot = true;
+          await page.screenshot({ path: path.join(__dirname, '..', 'public', 'facebook_trending_debug.png') }).catch(() => {});
+        }
 
         const pageFallbackChannel = (() => {
           const m = targetUrl.match(/facebook\.com\/([^/?#]+)\/videos/i);
@@ -1283,11 +1324,6 @@ async function getTrending(regionCode = 'US', maxResults = 20) {
           });
         }
       }
-      } finally {
-        if (directBrowserRef) {
-          await directBrowserRef.close().catch(() => {});
-        }
-      }
 
       if (collected.length > 0) {
         console.log(`✅ Scraped ${collected.length} unique live Facebook [${rawCode}] videos/reels!`);
@@ -1316,6 +1352,7 @@ async function getTrending(regionCode = 'US', maxResults = 20) {
       console.warn(`⚠️ Puppeteer Facebook [${rawCode}] scrape fallback: ${scrapeErr.message}`);
     } finally {
       if (page) await page.close().catch(() => {});
+      if (directBrowserRef) await directBrowserRef.close().catch(() => {});
     }
   }
 

@@ -1097,12 +1097,20 @@ app.post('/api/proxy/test', requireAuth, async (req, res) => {
   botLog(`🔌 Testing proxy connection to ${host}:${port}...`);
 
   try {
-    const agent = new HttpsProxyAgent(proxyUrl);
-    const testRes = await axios.get('https://api.ipify.org?format=json', {
-      httpsAgent: agent,
-      proxy: false,
-      timeout: 9000,
-    });
+    const agent = new HttpsProxyAgent(proxyUrl, { timeout: 9000 });
+    const testRes = await Promise.race([
+      axios.get('https://api.ipify.org?format=json', {
+        httpsAgent: agent,
+        proxy: false,
+        timeout: 9000,
+        signal: AbortSignal.timeout(9000),
+      }),
+      new Promise((_, reject) => {
+        const err = new Error('Connection timed out');
+        err.code = 'ETIMEDOUT';
+        setTimeout(() => reject(err), 9200);
+      }),
+    ]);
     const ip = testRes.data.ip;
     let country = '';
     let countryCode = '';

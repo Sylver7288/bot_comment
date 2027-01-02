@@ -591,7 +591,7 @@ async function importTrendingToPostForm() {
     const countryCode = (countryEl && countryEl.value) ? countryEl.value : (defaultCountry || 'ID');
 
     const res = await api(`/api/trending?region=${encodeURIComponent(countryCode)}&max=10&platform=${encodeURIComponent(platform)}`);
-    const data = await res.json();
+    const data = await parseApiJson(res);
     if (!res.ok) throw new Error(data.error || 'Failed to fetch trending');
 
     const videos = data.videos || [];
@@ -649,7 +649,7 @@ async function fetchTrending() {
 
   try {
     const res  = await api(`/api/trending?region=${encodeURIComponent(country.code)}&max=${encodeURIComponent(max)}&platform=${encodeURIComponent(platform)}`);
-    const data = await res.json();
+    const data = await parseApiJson(res);
 
     if (!res.ok) throw new Error(data.error || 'Failed to fetch');
 
@@ -1687,6 +1687,21 @@ function api(path, method = 'GET', body = null) {
   };
   if (body) opts.body = JSON.stringify(body);
   return fetch(path, opts);
+}
+
+async function parseApiJson(res) {
+  const raw = await res.text();
+  try {
+    return JSON.parse(raw);
+  } catch {
+    if (res.status === 504 || /504 Gateway Time-out/i.test(raw)) {
+      throw new Error('Gateway timeout (HTTP 504) — proxy connection took too long. Check Settings → Proxy Configuration.');
+    }
+    if (res.status === 502 || /502 Bad Gateway/i.test(raw)) {
+      throw new Error('Server restarting (HTTP 502) — wait 3 seconds and try again.');
+    }
+    throw new Error(`Unexpected non-JSON server response (HTTP ${res.status})`);
+  }
 }
 
 // ─── Utilities ───────────────────────────────────────────────
