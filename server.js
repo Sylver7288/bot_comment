@@ -38,6 +38,10 @@ function clearRateLimit(ip) {
   authAttempts.delete(ip);
 }
 
+const fs = require('fs');
+const path = require('path');
+require('dotenv').config({ path: path.join(__dirname, '.env'), override: true });
+
 // ─── Platform Modules ─────────────────────────────────────────
 const platformYoutube   = require('./platforms/youtube');
 const platformTikTok    = require('./platforms/tiktok');
@@ -57,9 +61,6 @@ const PLATFORM_REGISTRY = {
   facebook:  platformFacebook,
   telegram:  platformTelegram,
 };
-const fs = require('fs');
-const path = require('path');
-require('dotenv').config();
 
 // ─── App Setup & Auth Helpers ─────────────────────────────────
 const app = express();
@@ -284,7 +285,7 @@ function updateEnvFile(updates, singleVal) {
     if (value === undefined || value === null) continue;
     if (!/^[A-Z0-9_]+$/.test(key)) continue;
     const cleanVal = String(value).replace(/[\r\n]+/g, '');
-    const regex = new RegExp(`^${key}=.*`, 'gm');
+    const regex = new RegExp(`^\\s*${key}\\s*=.*`, 'gm');
     const line  = `${key}=${cleanVal}`;
     if (regex.test(content)) {
       content = content.replace(regex, () => line);

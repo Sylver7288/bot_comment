@@ -629,7 +629,7 @@ const TRENDING_PLATFORM_META = {
   telegram:  { name: 'Telegram',     icon: '✈️' },
 };
 
-const FALLBACK_THUMB_SVG = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='480' height='270' viewBox='0 0 480 270'%3E%3Crect width='480' height='270' fill='%2311131c'/%3E%3Ctext x='50%25' y='50%25' dominant-baseline='middle' text-anchor='middle' fill='%2364748b' font-family='sans-serif' font-size='18'%3EPreview%3C/text%3E%3C/svg%3E";
+const FALLBACK_THUMB_SVG = "data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%27480%27 height=%27270%27 viewBox=%270 0 480 270%27%3E%3Crect width=%27480%27 height=%27270%27 fill=%27%2311131c%27/%3E%3Ctext x=%2750%25%27 y=%2750%25%27 dominant-baseline=%27middle%27 text-anchor=%27middle%27 fill=%27%2364748b%27 font-family=%27sans-serif%27 font-size=%2718%27%3EPreview%3C/text%3E%3C/svg%3E";
 
 async function fetchTrending() {
   const country  = getSelectedCountry('trendingCountrySelect');
@@ -902,20 +902,36 @@ window.switchTab              = switchTab;
 window.testPlatform           = testPlatform;
 window.savePlatformCredentials = savePlatformCredentials;
 
+let settingsTabInitialized = false;
 function setupSettingsTab() {
+  if (settingsTabInitialized) return;
+  settingsTabInitialized = true;
+
   document.getElementById('saveKeywordsBtn')?.addEventListener('click', saveKeywords);
   document.getElementById('saveDefaultCountryBtn')?.addEventListener('click', saveDefaultCountry);
   const refreshBtn = document.getElementById('refreshPlatformsBtn');
   if (refreshBtn) refreshBtn.addEventListener('click', () => { loadPlatforms(); loadPlatformStatuses(); });
 
-  // Proxy enable toggle switch
+  // Proxy enable toggle switch (auto-saves immediately on toggle so refreshing never reverts it)
   const toggle = document.getElementById('proxyEnabledToggle');
   const switchLabel = document.getElementById('proxySwitchLabel');
   if (toggle && switchLabel) {
-    toggle.addEventListener('change', () => {
-      switchLabel.textContent = toggle.checked ? 'Enabled' : 'Disabled';
-      switchLabel.style.background = toggle.checked ? 'var(--green)' : '';
-      switchLabel.style.color = toggle.checked ? '#fff' : '';
+    toggle.addEventListener('change', async () => {
+      const enabled = toggle.checked;
+      switchLabel.textContent = enabled ? 'Enabled' : 'Disabled';
+      switchLabel.style.background = enabled ? 'var(--green)' : '';
+      switchLabel.style.color = enabled ? '#fff' : '';
+      try {
+        const res = await api('/api/config', 'POST', { proxyEnabled: enabled });
+        if (res.ok) {
+          toast(enabled ? '🛡️ Proxy enabled & saved!' : '🛡️ Proxy disabled & saved!', 'success');
+          loadStats();
+        } else {
+          toast('❌ Failed to save proxy toggle', 'error');
+        }
+      } catch {
+        toast('Network error saving proxy toggle', 'error');
+      }
     });
   }
 
