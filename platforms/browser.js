@@ -70,35 +70,69 @@ async function getBrowser() {
     defaultViewport: { width: 1280, height: 800 },
   };
 
-  // Find Chrome executable across root cache, user cache, and system binaries
-  if (process.env.PUPPETEER_EXECUTABLE_PATH && fs.existsSync(process.env.PUPPETEER_EXECUTABLE_PATH)) {
-    launchOptions.executablePath = process.env.PUPPETEER_EXECUTABLE_PATH;
-  } else {
-    const candidates = [
-      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-      'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-      process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Google', 'Chrome', 'Application', 'chrome.exe') : '',
-      '/root/.cache/puppeteer/chrome/linux-127.0.6533.88/chrome-linux64/chrome',
-      '/home/ubuntu/.cache/puppeteer/chrome/linux-127.0.6533.88/chrome-linux64/chrome',
-      '/usr/bin/google-chrome',
-      '/usr/bin/google-chrome-stable',
-      '/usr/bin/chromium-browser',
-      '/usr/bin/chromium',
-    ];
-    for (const c of candidates) {
-      try {
-        if (fs.existsSync(c)) {
-          launchOptions.executablePath = c;
-          break;
-        }
-      } catch {}
-    }
-  }
+  const exe = resolveChromeExecutable();
+  if (exe) launchOptions.executablePath = exe;
 
   browser = await puppeteer.launch(launchOptions);
-
   lastUsed = Date.now();
   return browser;
+}
+
+function resolveChromeExecutable() {
+  if (process.env.PUPPETEER_EXECUTABLE_PATH && fs.existsSync(process.env.PUPPETEER_EXECUTABLE_PATH)) {
+    return process.env.PUPPETEER_EXECUTABLE_PATH;
+  }
+
+  // Dynamically scan Linux Puppeteer cache directories for any installed Chrome version (newest first)
+  for (const cacheRoot of ['/root/.cache/puppeteer/chrome', '/home/ubuntu/.cache/puppeteer/chrome']) {
+    try {
+      if (fs.existsSync(cacheRoot)) {
+        const versions = fs.readdirSync(cacheRoot).sort().reverse();
+        for (const ver of versions) {
+          const bin = path.join(cacheRoot, ver, 'chrome-linux64', 'chrome');
+          if (fs.existsSync(bin)) return bin;
+        }
+      }
+    } catch {}
+  }
+
+  const candidates = [
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Google', 'Chrome', 'Application', 'chrome.exe') : '',
+    '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome-stable',
+    '/usr/bin/chromium-browser',
+    '/usr/bin/chromium',
+  ];
+  for (const c of candidates) {
+    try {
+      if (c && fs.existsSync(c)) return c;
+    } catch {}
+  }
+  return undefined;
+}
+
+async function launchDirectBrowser() {
+  if (!puppeteer) throw new Error('Puppeteer not installed. Run: npm install puppeteer');
+  const launchOptions = {
+    headless: process.env.PUPPETEER_HEADLESS !== 'false',
+    args: [
+      '--no-sandbox',
+      '--disable-setuid-sandbox',
+      '--disable-dev-shm-usage',
+      '--disable-blink-features=AutomationControlled',
+      '--window-size=1280,800',
+    ],
+    ignoreDefaultArgs: ['--enable-automation'],
+    defaultViewport: { width: 1280, height: 800 },
+  };
+  const exe = resolveChromeExecutable();
+  if (exe) launchOptions.executablePath = exe;
+  const directBrowser = await puppeteer.launch(launchOptions);
+  const page = await directBrowser.newPage();
+  await applyStealthEvasions(page);
+  return { directBrowser, page };
 }
 
 async function applyStealthEvasions(page) {
@@ -145,17 +179,21 @@ async function closeBrowser() {
 }
 
 function rotateProxySession() {
-  const currentUsername = process.env.PROXYLAB_USERNAME || '';
-  if (!currentUsername.includes('session-')) return null;
+  const currentUsername = (process.env.PROXYLAB_USERNAME || '').trim();
+  if (!currentUsername) return null;
 
   const randSuffix = 's' + Math.random().toString(36).substring(2, 8);
   let updatedUsername;
-  if (currentUsername.includes('_life-')) {
-    updatedUsername = currentUsername.replace(/session-[^_]+/, `session-${randSuffix}`);
+  if (currentUsername.includes('session-')) {
+    if (currentUsername.includes('_life-')) {
+      updatedUsername = currentUsername.replace(/session-[^_]+/, `session-${randSuffix}`);
+    } else {
+      updatedUsername = currentUsername.replace(/session-[^_]+/, `session-${randSuffix}`) + '_life-120';
+    }
   } else {
-    updatedUsername = currentUsername.replace(/session-[^_]+/, `session-${randSuffix}`) + '_life-120';
+    updatedUsername = `${currentUsername}_session-${randSuffix}_life-120`;
   }
-  
+
   process.env.PROXYLAB_USERNAME = updatedUsername;
 
   // Persist to .env if present
@@ -185,4 +223,4 @@ function getDefaultUserAgent() {
     : 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 }
 
-module.exports = { getBrowser, newPageWithProxy, closeBrowser, rotateProxySession, isPuppeteerAvailable, getDefaultUserAgent };
+module.exports = { getBrowser, newPageWithProxy, launchDirectBrowser, closeBrowser, rotateProxySession, isPuppeteerAvailable, getDefaultUserAgent };

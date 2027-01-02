@@ -5,7 +5,7 @@ require('dotenv').config();
 const fs = require('fs');
 const path = require('path');
 const axios = require('axios');
-const { getBrowser, newPageWithProxy, isPuppeteerAvailable, getDefaultUserAgent } = require('./browser');
+const { getBrowser, newPageWithProxy, launchDirectBrowser, closeBrowser, rotateProxySession, isPuppeteerAvailable, getDefaultUserAgent } = require('./browser');
 
 const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -575,7 +575,7 @@ async function postComment(postUrl, comment) {
   if (!isConfigured()) throw new Error('Facebook not configured. Please paste session cookies in Settings.');
 
   const browser = await getBrowser();
-  const page = await newPageWithProxy(browser);
+  let page = await newPageWithProxy(browser);
 
   const account = getNextAccount();
   const cookiesToUse = account ? account.cookies : loadSavedCookies();
@@ -593,7 +593,36 @@ async function postComment(postUrl, comment) {
     let cleanUrl = await resolveDirectVideoUrl(page, postUrl);
 
     console.log(`🌐 Loading Facebook post: ${cleanUrl}`);
-    await page.goto(cleanUrl, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+    let gotoErrMsg = '';
+    await page.goto(cleanUrl, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch((e) => { gotoErrMsg = e.message || ''; });
+
+    const isPostConnFail = () =>
+      page.url().startsWith('chrome-error://') ||
+      page.url() === 'about:blank' ||
+      /ERR_PROXY|ERR_TUNNEL|ERR_NAME_NOT_RESOLVED|ERR_CONNECTION|ERR_EMPTY_RESPONSE|ERR_SOCKS/i.test(gotoErrMsg);
+
+    if (isPostConnFail() && process.env.PROXYLAB_ENABLED === 'true') {
+      const rotated = rotateProxySession();
+      if (rotated) {
+        console.warn(`🔄 Facebook proxy session unreachable (${gotoErrMsg || 'chrome-error'}) — rotated to fresh session "${rotated}" and retrying...`);
+        await page.close().catch(() => {});
+        await closeBrowser();
+        const freshBrowser = await getBrowser();
+        page = await newPageWithProxy(freshBrowser);
+        await page.setViewport({ width: 1440, height: 900 }).catch(() => {});
+        await page.setUserAgent(getDefaultUserAgent());
+        await ensureLogin(page, cookiesToUse, accountName);
+        gotoErrMsg = '';
+        await page.goto(cleanUrl, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch((e) => { gotoErrMsg = e.message || ''; });
+      }
+    }
+
+    if (isPostConnFail()) {
+      const proxyNote = process.env.PROXYLAB_ENABLED === 'true'
+        ? `Proxy (${process.env.PROXYLAB_HOST}:${process.env.PROXYLAB_PORT}) failed (${gotoErrMsg || 'tunnel unreachable'}). Go to Settings → Proxy Configuration and click "🔌 Test Proxy Connection" or "🎲 New Session IP".`
+        : `Direct connection failed (${gotoErrMsg || 'unreachable'}).`;
+      throw new Error(`Facebook page could not be reached. ${proxyNote}`);
+    }
 
     // Wait for hydration over proxy
     await page.waitForFunction(() => {
@@ -817,6 +846,18 @@ const FALLBACK_TRENDING = {
     { title: 'Family Drama & Daily Soap Opera Viral Clips', query: 'daily soap viral drama clip', thumb: 'https://images.unsplash.com/photo-1522869635100-9f4c5e86aa37?w=600&auto=format&fit=crop&q=80', channel: 'Desi Drama' },
     { title: 'Cute Indian Kids & Babies Viral Reels', query: 'cute baby funny video india', thumb: 'https://images.unsplash.com/photo-1516627145497-ae6968895b74?w=600&auto=format&fit=crop&q=80', channel: 'Baby Masti' },
   ],
+  ID: [
+    { title: 'Berita Viral & Trending Hari Ini Indonesia', query: 'berita viral indonesia hari ini', thumb: 'https://images.unsplash.com/photo-1585829365295-ab7cd400c167?w=600&auto=format&fit=crop&q=80', channel: 'Kompas & Detik Viral' },
+    { title: 'Komedi & Meme Lucu Ngakak Indonesia', query: 'video lucu viral indonesia', thumb: 'https://images.unsplash.com/photo-1514306191717-452ec28c7814?w=600&auto=format&fit=crop&q=80', channel: 'Dagelan Humor ID' },
+    { title: 'Kuliner & Street Food Nusantara Viral', query: 'kuliner viral indonesia reels', thumb: 'https://images.unsplash.com/photo-1601050690597-df0568f70950?w=600&auto=format&fit=crop&q=80', channel: 'Kuliner Nusantara' },
+    { title: 'Musik Dangdut & Pop Hits Viral Indonesia', query: 'musik lagu viral indonesia', thumb: 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=600&auto=format&fit=crop&q=80', channel: 'Musik Hits ID' },
+    { title: 'Timnas Sepak Bola & Olahraga Viral Indonesia', query: 'timnas indonesia viral video', thumb: 'https://images.unsplash.com/photo-1531415074868-836332ff4296?w=600&auto=format&fit=crop&q=80', channel: 'Garuda Sport ID' },
+    { title: 'Gaming, Mobile Legends & Esports Viral Clips', query: 'mobile legends viral indonesia', thumb: 'https://images.unsplash.com/photo-1542751371-adc38448a05e?w=600&auto=format&fit=crop&q=80', channel: 'Esports Arena ID' },
+    { title: 'Film, Sinetron & Drama Viral Indonesia', query: 'film sinetron viral indonesia', thumb: 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?w=600&auto=format&fit=crop&q=80', channel: 'Layar Drama ID' },
+    { title: 'Otomotif, Motor & Modifikasi Viral Indonesia', query: 'motor modifikasi viral indonesia', thumb: 'https://images.unsplash.com/photo-1558981403-c5f9899a28bc?w=600&auto=format&fit=crop&q=80', channel: 'Otomotif Nusantara' },
+    { title: 'Wisata Bali & Alam Indah Indonesia', query: 'wisata viral indonesia bali', thumb: 'https://images.unsplash.com/photo-1537996194471-e657df975ab4?w=600&auto=format&fit=crop&q=80', channel: 'Pesona Indonesia' },
+    { title: 'Motivasi, Bisnis & Inspirasi Sukses', query: 'motivasi sukses viral indonesia', thumb: 'https://images.unsplash.com/photo-1475721027785-f74eccf877e2?w=600&auto=format&fit=crop&q=80', channel: 'Inspirasi Sukses ID' },
+  ],
   DEFAULT: [
     { title: 'Top Viral Reels Today', query: 'viral reels trending', thumb: 'https://images.unsplash.com/photo-1611162617213-7d7a39e9b1d7?w=600&auto=format&fit=crop&q=80', channel: 'Facebook Viral' },
     { title: 'Trending Comedy & Humor Clips', query: 'funny comedy video', thumb: 'https://images.unsplash.com/photo-1514306191717-452ec28c7814?w=600&auto=format&fit=crop&q=80', channel: 'Comedy Central' },
@@ -1026,15 +1067,71 @@ async function getTrending(regionCode = 'US', maxResults = 20) {
       const seenVideoIds = new Set();
       const seenTitles = new Set();
 
-      for (const targetUrl of candidateUrls) {
-        if (collected.length >= max) break;
+      let proxyRotatedOnce = false;
+      let usingDirectFallback = false;
+      let directBrowserRef = null;
 
-        console.log(`🌐 Scraping Facebook [${rawCode}] videos from: ${targetUrl}`);
-        await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+      try {
+        for (let idx = 0; idx < candidateUrls.length; idx++) {
+          const targetUrl = candidateUrls[idx];
+          if (collected.length >= max) break;
 
-        if (page.url().startsWith('chrome-error://')) {
-          throw new Error('Network unreachable while loading Facebook');
-        }
+          console.log(`🌐 Scraping Facebook [${rawCode}] videos from: ${targetUrl}`);
+          let gotoErrMsg = '';
+          await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch((e) => {
+            gotoErrMsg = e.message || '';
+          });
+
+          const isConnFailure =
+            page.url().startsWith('chrome-error://') ||
+            page.url() === 'about:blank' ||
+            /ERR_PROXY|ERR_TUNNEL|ERR_NAME_NOT_RESOLVED|ERR_CONNECTION|ERR_EMPTY_RESPONSE|ERR_SOCKS/i.test(gotoErrMsg);
+
+          if (isConnFailure) {
+            // Stage 2: If residential proxy session expired (e.g. LumiProxy 120-min sticky session), auto-rotate once
+            if (process.env.PROXYLAB_ENABLED === 'true' && !usingDirectFallback && !proxyRotatedOnce) {
+              proxyRotatedOnce = true;
+              const newSession = rotateProxySession();
+              if (newSession) {
+                console.warn(`🔄 Proxy session failed (${gotoErrMsg || 'chrome-error'}) — auto-rotated to "${newSession}" and retrying...`);
+                await page.close().catch(() => {});
+                await closeBrowser();
+                browser = await getBrowser();
+                page = await newPageWithProxy(browser);
+                await page.setViewport({ width: 1440, height: 900 }).catch(() => {});
+                await page.setUserAgent(getDefaultUserAgent());
+                if (hasSessionCookies) {
+                  await ensureLogin(page, cookiesToUse, account ? account.name : 'Facebook Account').catch(() => {});
+                }
+                await page.setExtraHTTPHeaders({ 'Accept-Language': regionCfg.acceptLang }).catch(() => {});
+                idx--; // retry same targetUrl with fresh proxy session
+                continue;
+              }
+            }
+
+            // Stage 3: If proxy is still unreachable (e.g. LumiProxy quota exhausted / proxy down),
+            // switch to a clean read-only direct guest browser (no user cookies exposed!) for public feeds.
+            if (process.env.PROXYLAB_ENABLED === 'true' && !usingDirectFallback) {
+              usingDirectFallback = true;
+              console.warn(`⚠️ Proxy (${process.env.PROXYLAB_HOST}:${process.env.PROXYLAB_PORT}) unreachable even after session rotation (${gotoErrMsg || 'chrome-error'}). Falling back to direct public regional video feeds...`);
+              await page.close().catch(() => {});
+              page = null;
+              const direct = await launchDirectBrowser();
+              directBrowserRef = direct.directBrowser;
+              page = direct.page;
+              await page.setViewport({ width: 1440, height: 900 }).catch(() => {});
+              await page.setUserAgent(getDefaultUserAgent());
+              await page.setExtraHTTPHeaders({ 'Accept-Language': regionCfg.acceptLang }).catch(() => {});
+              // Filter remaining URLs to public feeds only (watch/search requires cookies)
+              while (idx < candidateUrls.length && candidateUrls[idx].includes('/watch/search/')) {
+                idx++;
+              }
+              idx--;
+              continue;
+            }
+
+            throw new Error(`Network unreachable while loading Facebook (${gotoErrMsg || 'chrome-error'})`);
+          }
 
         await page.waitForFunction(() => {
           return document.querySelectorAll('a[href*="/watch"], a[href*="/reel"], a[href*="/videos/"]').length > 1;
@@ -1184,6 +1281,11 @@ async function getTrending(regionCode = 'US', maxResults = 20) {
             channel: item.channel ? `${item.channel} • Facebook ${baseCode}` : `Facebook ${regionCfg.label}`,
             views: `🔥 Live • ${regionCfg.label}`,
           });
+        }
+      }
+      } finally {
+        if (directBrowserRef) {
+          await directBrowserRef.close().catch(() => {});
         }
       }
 

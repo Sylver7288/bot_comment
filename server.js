@@ -152,6 +152,15 @@ app.use(cors((req, callback) => {
   return callback(null, { origin: false });
 }));
 app.use(express.json({ limit: '2mb' }));
+app.use((err, req, res, next) => {
+  if (err && (err.type === 'encoding.unsupported' || err.status === 415)) {
+    return res.status(415).json({ error: 'Unsupported content encoding' });
+  }
+  if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
+    return res.status(400).json({ error: 'Invalid JSON payload' });
+  }
+  next(err);
+});
 
 // Gate runtime proof & debug screenshots in public/ behind admin authentication
 app.use((req, res, next) => {
